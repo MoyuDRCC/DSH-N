@@ -2,6 +2,7 @@
 
 #include "agent/tool.h"
 #include "ui/model/chat_models.h"
+#include "ui/model/model_i18n.h"
 
 #include <nlohmann/json.hpp>
 
@@ -45,9 +46,9 @@ struct ProcessActivityCounts {
 
   static ProcessActivityCategory classifyTool(std::wstring_view tool_name);
   static ToolVariant classifyToolVariant(std::string_view tool_name);
-  static std::wstring formatLiveVerb(ProcessActivityCategory cat, bool english);
-  static std::wstring formatPrepareVerb(ProcessActivityCategory cat, bool english);
-  std::wstring formatThinkingNext(bool english) const;
+  static std::wstring formatLiveVerb(ProcessActivityCategory cat, bool english, const TrFn& tr = {});
+  static std::wstring formatPrepareVerb(ProcessActivityCategory cat, bool english, const TrFn& tr = {});
+  std::wstring formatThinkingNext(bool english, const TrFn& tr = {}) const;
 
   void addThinking();
   void addContext();
@@ -55,7 +56,7 @@ struct ProcessActivityCounts {
   void addSubCall(const ToolSubCallView& sc);
 
   ProcessActivityCategory primaryCategory() const;
-  std::wstring formatSummary(bool english) const;
+  std::wstring formatSummary(bool english, const TrFn& tr = {}) const;
 
 private:
   bool recordCategory(ProcessActivityCategory cat, std::string_view call_id);
@@ -85,8 +86,9 @@ public:
                                const nlohmann::json* recorded_meta,
                                ChatDisplayItem& item,
                                std::vector<TodoItemView>& session_todos,
-                               std::vector<DeliverableFileItem>& turn_deliverables,
-                               std::map<std::wstring, ChangedFileEntry>& turn_changed_files);
+                              std::vector<DeliverableFileItem>& turn_deliverables,
+                               std::map<std::wstring, ChangedFileEntry>& turn_changed_files,
+                               const TrFn& tr = {});
 
   static void attachToolResult(const std::string& output_utf8,
                                bool is_error,

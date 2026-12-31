@@ -346,9 +346,11 @@ void renderQuestionSeat(const std::shared_ptr<AppController>& ctrl, const DshPal
       syncDraftToCtrl();
     };
     auto missingQuestionMsg = [ctrl](size_t idx) {
-      return ctrl->isEnglish()
-                 ? (L"Please answer or skip question " + std::to_wstring(idx + 1) + L" first")
-                 : (L"请先完成或跳过第 " + std::to_wstring(idx + 1) + L" 题");
+      std::wstring msg(ctrl->tr(L"请先完成或跳过第 {n} 题", L"Please answer or skip question {n} first"));
+      if (const size_t pos = msg.find(L"{n}"); pos != std::wstring::npos) {
+        msg.replace(pos, 3, std::to_wstring(idx + 1));
+      }
+      return msg;
     };
     // 提交时剥离选项中的「(Recommended) / （推荐）」展示尾缀并清空向导草稿
     auto cleanSubmittedAnswers = [trimWide](std::vector<std::vector<std::string>> answers,

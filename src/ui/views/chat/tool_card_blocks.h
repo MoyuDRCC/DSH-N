@@ -19,12 +19,12 @@ enum class SubCallActivity : uint8_t {
 };
 
 std::optional<SubCallActivity> sharedSubCallActivity(const std::vector<ToolSubCallView>& sub_calls);
-std::wstring_view localizeSubCallActivity(SubCallActivity act, bool english);
+std::wstring localizeSubCallActivity(SubCallActivity act, bool english, const TrFn& tr = {});
 void renderSubCallActivityIcon(SubCallActivity act, float size, el::Color color);
-std::wstring_view localizeSubCallTitle(std::wstring_view wire_name, bool english);
+std::wstring localizeSubCallTitle(std::wstring_view wire_name, bool english, const TrFn& tr = {});
 
 // 带 4px 红色状态点的中性圆角胶囊（18px 高，显式锁定宽度避免被挤压）
-void renderExitCodeBadge(int exit_code, const DshPalette& pal, bool english = false);
+void renderExitCodeBadge(int exit_code, const DshPalette& pal, bool english = false, const TrFn& tr = {});
 
 // 通用轻量状态胶囊（用于 signal / 无退出码 / 后台运行徽章）
 void renderStatusPillBadge(std::wstring_view text, el::Color dot_col, const DshPalette& pal);

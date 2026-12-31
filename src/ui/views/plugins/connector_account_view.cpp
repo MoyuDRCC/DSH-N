@@ -3,6 +3,7 @@
 #include "base/utf.h"
 #include "el/widgets/interaction.h"
 #include "ui/theme/motion_primitives.h"
+#include "ui/widgets/localized_text.h"
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
@@ -201,8 +202,8 @@ struct AccountModalTextSnapshot {
   std::wstring primary_label;
 };
 
-std::wstring formatFailureMessage(const plugin::ConnectorAccountFailure& failure, bool en) {
-  std::wstring out = utf::utf8ToWide(failure.message.resolve(en));
+std::wstring formatFailureMessage(const plugin::ConnectorAccountFailure& failure) {
+  std::wstring out = resolveLocalizedText(failure.message);
   if (failure.details.empty()) return out;
   std::string joined;
   for (size_t i = 0; i < failure.details.size(); ++i) {
@@ -210,8 +211,7 @@ std::wstring formatFailureMessage(const plugin::ConnectorAccountFailure& failure
     joined += failure.details[i];
   }
   if (!out.empty()) out.push_back(L' ');
-  out += en ? L"Diagnostic: " : L"排障信息：";
-  out += utf::utf8ToWide(joined);
+  out += trFormat(L"排障信息：{details}", L"Diagnostic: {details}", {{L"details", utf::utf8ToWide(joined)}});
   return out;
 }
 
@@ -220,11 +220,12 @@ std::wstring formatFailureMessage(const plugin::ConnectorAccountFailure& failure
 void renderConnectorAccountBadge(const plugin::ConnectorAccountEntry& entry,
                                  bool en,
                                  const DshPalette& pal) {
+  (void)en;
   // Checking 阶段不渲染徽章
   if (entry.display.phase == plugin::ConnectorAccountPhase::Checking) return;
   if (!entry.display.badge.has_value() || entry.display.badge->empty()) return;
 
-  const std::wstring text = utf::utf8ToWide(entry.display.badge->resolve(en));
+  const std::wstring text = resolveLocalizedText(*entry.display.badge);
   if (text.empty()) return;
 
   el::Color bg(0u);
@@ -278,8 +279,9 @@ void renderConnectorAccountBadge(const plugin::ConnectorAccountEntry& entry,
 void renderConnectorAccountCompactStatus(const plugin::ConnectorAccountEntry& entry,
                                          bool en,
                                          const DshPalette& pal) {
+  (void)en;
   const auto dot = dotSpecForPhase(entry.display.phase, pal);
-  const std::wstring status_w = utf::utf8ToWide(entry.display.status.resolve(en));
+  const std::wstring status_w = resolveLocalizedText(entry.display.status);
   el::ui::Key(fnv1a64("acct_compact:" + entry.key), [&]() {
     el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
       renderStateDot(dot.state, dot.color);
@@ -294,21 +296,20 @@ void renderConnectorAccountSection(const std::shared_ptr<AppController>& ctrl,
                                    const std::shared_ptr<ConnectorsController>& conn,
                                    const plugin::ConnectorAccountEntry& entry,
                                    const DshPalette& pal) {
-  const bool en = ctrl->isEnglish();
   const bool busy = conn && conn->isAccountCommandBusy(entry.key);
   const auto dot = dotSpecForPhase(entry.display.phase, pal);
 
   el::ui::Key(fnv1a64("acct_section:" + entry.key), [&]() {
     el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
       // 1) 区块标题（14px / weight 500，下间距 4px）
-      const std::wstring title_w = utf::utf8ToWide(entry.copy.title.resolve(en));
+      const std::wstring title_w = resolveLocalizedText(entry.copy.title);
       if (!title_w.empty()) {
         renderAccountText(title_w, 14.f, 20.f, 500, el::Tk::kColorTextPrimary,
                           el::Mod().padding(0.f, 0.f, 0.f, 4.f));
       }
 
       // 2) 主状态行：StateDot + 状态文字 + 右对齐主区操作按钮组
-      const std::wstring status_w = utf::utf8ToWide(entry.display.status.resolve(en));
+      const std::wstring status_w = resolveLocalizedText(entry.display.status);
       el::ui::Row(
           el::Mod()
               .fillMaxWidth()
@@ -324,7 +325,7 @@ void renderConnectorAccountSection(const std::shared_ptr<AppController>& ctrl,
                           [&]() {
                             for (size_t i = 0; i < entry.display.buttons.size(); ++i) {
                               const auto& btn = entry.display.buttons[i];
-                              const std::wstring lbl_w = utf::utf8ToWide(btn.label.resolve(en));
+                              const std::wstring lbl_w = resolveLocalizedText(btn.label);
                               el::ui::Key(fnv1a64("acct_btn:" + entry.key + ":" + std::to_string(i)),
                                           [&]() {
                                             renderAccountInlineButton(
@@ -340,7 +341,7 @@ void renderConnectorAccountSection(const std::shared_ptr<AppController>& ctrl,
 
       // 3) 状态说明文字
       if (entry.display.detail.has_value() && !entry.display.detail->empty()) {
-        const std::wstring detail_w = utf::utf8ToWide(entry.display.detail->resolve(en));
+        const std::wstring detail_w = resolveLocalizedText(*entry.display.detail);
         renderAccountText(detail_w, 13.f, 20.f, 400, el::Tk::kColorTextSecondary,
                           el::Mod().fillMaxWidth());
       }
@@ -348,7 +349,7 @@ void renderConnectorAccountSection(const std::shared_ptr<AppController>& ctrl,
       // 4) 附加信息行（如飞书应用 ID + ghost「更换应用」、企微 botId）
       for (size_t i = 0; i < entry.display.notes.size(); ++i) {
         const auto& note = entry.display.notes[i];
-        const std::wstring note_w = utf::utf8ToWide(note.text.resolve(en));
+        const std::wstring note_w = resolveLocalizedText(note.text);
         el::ui::Key(fnv1a64("acct_note:" + entry.key + ":" + std::to_string(i)), [&]() {
           el::ui::Row(
               el::Mod()
@@ -361,7 +362,7 @@ void renderConnectorAccountSection(const std::shared_ptr<AppController>& ctrl,
                                   el::Mod().growWeight(1.f));
                 if (note.button.has_value()) {
                   const auto& nbtn = *note.button;
-                  const std::wstring nlbl_w = utf::utf8ToWide(nbtn.label.resolve(en));
+                  const std::wstring nlbl_w = resolveLocalizedText(nbtn.label);
                   renderAccountInlineButton(
                       pal, nlbl_w, nbtn.variant, busy,
                       [conn, entry_copy = entry, btn_copy = nbtn]() {
@@ -374,7 +375,7 @@ void renderConnectorAccountSection(const std::shared_ptr<AppController>& ctrl,
 
       // 5) 红色错误告警与排障明细
       if (entry.display.failure.has_value()) {
-        const std::wstring fail_w = formatFailureMessage(*entry.display.failure, en);
+        const std::wstring fail_w = formatFailureMessage(*entry.display.failure);
         if (!fail_w.empty()) {
           renderAccountText(fail_w, 13.f, 20.f, 400, el::Tk::kColorDanger,
                             el::Mod().fillMaxWidth());
@@ -382,7 +383,7 @@ void renderConnectorAccountSection(const std::shared_ptr<AppController>& ctrl,
       }
 
       // 6) 底部灰字提示（如“授权需要在运行 DSH 的这台电脑上的浏览器中完成。”）
-      const std::wstring hint_w = utf::utf8ToWide(entry.copy.hint.resolve(en));
+      const std::wstring hint_w = resolveLocalizedText(entry.copy.hint);
       if (!hint_w.empty()) {
         renderAccountText(hint_w, 13.f, 20.f, 400, el::Tk::kColorTextPlaceholder,
                           el::Mod().fillMaxWidth());
@@ -397,7 +398,6 @@ void renderConnectorActivationAndConfirmModals(
     const DshPalette& pal,
     std::function<void(const std::string& plugin_id)> on_open_detail) {
   if (!conn) return;
-  const bool en = ctrl->isEnglish();
 
   // ---- A. 激活引导弹窗（ConnectorActivationModal） ----
   el::ui::Key(fnv1a64("connector_activation_modal"), [&]() {
@@ -436,9 +436,9 @@ void renderConnectorActivationAndConfirmModals(
     if (open) {
       cached.mutate() = AccountModalTextSnapshot{
           true,
-          utf::utf8ToWide(entry_opt->copy.activation.title.resolve(en)),
-          utf::utf8ToWide(entry_opt->copy.activation.body.resolve(en)),
-          utf::utf8ToWide(entry_opt->copy.activation.connect.resolve(en)),
+          resolveLocalizedText(entry_opt->copy.activation.title),
+          resolveLocalizedText(entry_opt->copy.activation.body),
+          resolveLocalizedText(entry_opt->copy.activation.connect),
       };
     }
 
@@ -516,9 +516,9 @@ void renderConnectorActivationAndConfirmModals(
     if (open) {
       cached.mutate() = AccountModalTextSnapshot{
           true,
-          utf::utf8ToWide(pending->confirm.title.resolve(en)),
-          utf::utf8ToWide(pending->confirm.body.resolve(en)),
-          utf::utf8ToWide(pending->confirm.confirm_label.resolve(en)),
+          resolveLocalizedText(pending->confirm.title),
+          resolveLocalizedText(pending->confirm.body),
+          resolveLocalizedText(pending->confirm.confirm_label),
       };
     }
 

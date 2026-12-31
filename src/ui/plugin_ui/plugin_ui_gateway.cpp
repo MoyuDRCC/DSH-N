@@ -380,17 +380,18 @@ void PluginUiGateway::stop() {
 #endif
 }
 
-void PluginUiGateway::updateUiContext(const DshPalette& pal, bool dark_theme, bool english) {
+void PluginUiGateway::updateUiContext(const DshPalette& pal, bool dark_theme, std::string_view language) {
   bool changed = false;
+  const std::string lang(language.empty() ? std::string_view("zh") : language);
   {
     std::scoped_lock lk(ctx_mu_);
-    if (dark_theme_ != dark_theme || english_ != english) changed = true;
+    if (dark_theme_ != dark_theme || language_ != lang) changed = true;
     pal_ = pal;
     dark_theme_ = dark_theme;
-    english_ = english;
+    language_ = lang;
   }
   if (changed && running_.load(std::memory_order_acquire)) {
-    pushSseEvent({}, "__dsh_context", {{"theme", dark_theme ? "dark" : "light"}, {"lang", english ? "en" : "zh"}});
+    pushSseEvent({}, "__dsh_context", {{"theme", dark_theme ? "dark" : "light"}, {"lang", language_}});
   }
 }
 
@@ -434,11 +435,12 @@ std::string PluginUiGateway::buildThemeCssLocked() const {
 }
 
 std::string PluginUiGateway::buildBridgeJs(std::string_view plugin_id) const {
-  bool dark = false, en = false;
+  bool dark = false;
+  std::string lang;
   {
     std::scoped_lock lk(ctx_mu_);
     dark = dark_theme_;
-    en = english_;
+    lang = language_;
   }
   std::ostringstream js;
   js << "(function(){\n"
@@ -446,7 +448,7 @@ std::string PluginUiGateway::buildBridgeJs(std::string_view plugin_id) const {
      << "const PLUGIN_ID = " << nlohmann::json(std::string(plugin_id)).dump() << ";\n"
      << "const listeners = new Map();\n"
      << "const ctx = { pluginId: PLUGIN_ID, theme: " << (dark ? "'dark'" : "'light'")
-     << ", lang: " << (en ? "'en'" : "'zh'") << " };\n"
+     << ", lang: " << nlohmann::json(lang).dump() << " };\n"
      << "function emit(topic, payload){\n"
      << "  if(topic === '__dsh_context' && payload){\n"
      << "    if(payload.theme) ctx.theme = payload.theme;\n"

@@ -188,7 +188,7 @@ void AppController::copyActiveSessionAsMarkdown() {
   const auto sid = active_session_id_;
   auto opts = makeOptsFromPrefs(liveProjectionPrefs(), sid, utf::wideToUtf8(active_workspace_w_),
                                 tools_.get(), false, false, false, 0, active_session_origin_,
-                                resolveHeaderPresetForId(sid));
+                                resolveHeaderPresetForId(sid), projectionTr());
   opts.forced_max_human_turn = active_max_human_turn_;
   pool_.post([self = shared_from_this(), sid, path = active_log_path_, end = middle ? INT_MAX : active_loaded_from_turn_,
               opts = std::move(opts), tail = std::move(tail), finish = std::move(finish)]() mutable {

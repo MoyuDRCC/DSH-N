@@ -4,6 +4,7 @@
 #include "compat/session_types.h"
 #include "ui/model/chat_models.h"
 #include "ui/model/process_grouper.h"
+#include "ui/model/model_i18n.h"
 #include "ui/model/ptc_projection.h"
 #include "ui/model/tool_card_projector.h"
 #include "ui/model/trajectory_projector.h"
@@ -32,9 +33,9 @@ std::string stripWorkspacePrefixUtf8(std::string_view path, std::string_view ws_
 std::wstring guessEditorLanguage(std::wstring_view path);
 void computeLineDiffCounts(std::string_view old_s, std::string_view new_s, int& added, int& removed);
 std::string collapsePreviewUtf8(std::string_view src, size_t max_codepoints);
-std::wstring formatTimestampLabel(int64_t epoch_ms, bool english);
-std::wstring formatTurnTriggerTitle(std::string_view kind, bool english);
-std::wstring formatSubagentSettledTitle(std::string_view stop_reason, bool english);
+std::wstring formatTimestampLabel(int64_t epoch_ms, bool english, const TrFn& tr = {});
+std::wstring formatTurnTriggerTitle(std::string_view kind, bool english, const TrFn& tr = {});
+std::wstring formatSubagentSettledTitle(std::string_view stop_reason, bool english, const TrFn& tr = {});
 
 // Chat 自动启用判定：未显式选择、未记录预设、已有轮次且从未发送请求头的非隐藏子会话才自动启用
 inline bool shouldAutoEnableChatOnProjection(bool chat_mode_selected,
@@ -57,6 +58,10 @@ public:
     std::string step_collapse_timing = "after_turn";
     std::string folded_replies = "all";
     bool english = false;
+    // 控制器注入的 tr(zh,en) 六语种解析；未注入时按 english 回退中/英
+    TrFn tr;
+    // 当前界面语言代码（用于失败文案的标点连接）
+    std::string language;
     bool session_live = false;
     bool include_trajectory = true;
     bool skip_initial_system_prompt = false;

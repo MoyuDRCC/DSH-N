@@ -75,6 +75,9 @@ void syncDraftCapacityTexts(ProviderEditorDraft& d);
 
 // 校验并转换重试策略草稿（返回错误详情及输出配置）
 RetryPolicyDraftValidation evaluateRetryPolicyDraft(const ProviderEditorDraft& d,
+                                                    const ModelTranslationFn& tr,
+                                                    compat::RetryPolicyConfig* out_cfg = nullptr);
+RetryPolicyDraftValidation evaluateRetryPolicyDraft(const ProviderEditorDraft& d,
                                                     bool is_english,
                                                     compat::RetryPolicyConfig* out_cfg = nullptr);
 

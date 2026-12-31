@@ -18,6 +18,7 @@
 #include "ui/views/plugins/cua_pip_window.h"
 
 #include <algorithm>
+#include <cwctype>
 
 namespace dsh::ui {
 
@@ -933,6 +934,89 @@ Result<std::string> AppController::installLocalBundleFromPath(const std::filesys
   persistConfigAsync();
   notifyUiChanged();
   return id;
+}
+
+void AppController::updatePluginFromPathAsync(std::filesystem::path src_path,
+                                             std::function<void(Result<plugin::PluginUpdateInfo>)> on_done) {
+  if (!plugin_mgr_) {
+    if (on_done) {
+      on_done(Error::make(ErrorDomain::Internal, "NO_PLUGIN_MANAGER", "PluginManager is not initialized"));
+    }
+    return;
+  }
+  ++external_plugin_install_inflight_;
+  showSidebarToast(std::wstring(tr(L"正在更新插件…", L"Updating plugin…")), ToastTone::Neutral);
+  notifyUiChanged();
+
+  auto self = shared_from_this();
+  const auto pm = plugin_mgr_;
+  pool_.post([self, pm, src_path = std::move(src_path), cb = std::move(on_done)]() mutable {
+    std::wstring ext = src_path.extension().wstring();
+    for (wchar_t& c : ext) c = static_cast<wchar_t>(std::towlower(c));
+    std::error_code ec;
+    const bool is_pkg = ext == L".dshn" || std::filesystem::is_regular_file(src_path, ec);
+    Result<plugin::PluginUpdateInfo> res =
+        is_pkg ? pm->updateBundleFromPackage(src_path) : pm->updateBundleFromDirectory(src_path);
+    self->postUi([self, res = std::move(res), cb = std::move(cb)]() mutable {
+      if (self->external_plugin_install_inflight_ > 0) --self->external_plugin_install_inflight_;
+      if (res) {
+        self->config_.plugins = self->plugin_mgr_->exportSavedStates();
+        if (self->ui_plugin_host_) self->ui_plugin_host_->bindServiceNotifications();
+        const auto& u = res.value();
+        self->showSidebarToast(
+            std::wstring(self->tr(L"已更新插件: ", L"Updated plugin: ")) + utf::utf8ToWide(u.id) +
+                L" (" + utf::utf8ToWide(u.from_version) + L" → " + utf::utf8ToWide(u.to_version) + L")",
+            ToastTone::Success);
+        self->persistConfigAsync();
+      } else {
+        self->showSidebarToast(
+            std::wstring(self->tr(L"更新插件失败: ", L"Failed to update plugin: ")) +
+                utf::utf8ToWide(res.error().message),
+            ToastTone::Warning);
+      }
+      self->notifyUiChanged();
+      if (cb) cb(std::move(res));
+    }, el::PostScope::Recompose);
+  });
+}
+
+void AppController::rollbackPluginAsync(std::string plugin_id,
+                                        std::function<void(Result<plugin::PluginUpdateInfo>)> on_done) {
+  if (!plugin_mgr_) {
+    if (on_done) {
+      on_done(Error::make(ErrorDomain::Internal, "NO_PLUGIN_MANAGER", "PluginManager is not initialized"));
+    }
+    return;
+  }
+  ++external_plugin_install_inflight_;
+  showSidebarToast(std::wstring(tr(L"正在回滚插件…", L"Rolling back plugin…")), ToastTone::Neutral);
+  notifyUiChanged();
+
+  auto self = shared_from_this();
+  const auto pm = plugin_mgr_;
+  pool_.post([self, pm, plugin_id = std::move(plugin_id), cb = std::move(on_done)]() mutable {
+    Result<plugin::PluginUpdateInfo> res = pm->rollbackBundle(plugin_id);
+    self->postUi([self, res = std::move(res), cb = std::move(cb)]() mutable {
+      if (self->external_plugin_install_inflight_ > 0) --self->external_plugin_install_inflight_;
+      if (res) {
+        self->config_.plugins = self->plugin_mgr_->exportSavedStates();
+        if (self->ui_plugin_host_) self->ui_plugin_host_->bindServiceNotifications();
+        const auto& u = res.value();
+        self->showSidebarToast(
+            std::wstring(self->tr(L"已回滚插件: ", L"Rolled back plugin: ")) + utf::utf8ToWide(u.id) +
+                L" (" + utf::utf8ToWide(u.from_version) + L" → " + utf::utf8ToWide(u.to_version) + L")",
+            ToastTone::Success);
+        self->persistConfigAsync();
+      } else {
+        self->showSidebarToast(
+            std::wstring(self->tr(L"回滚插件失败: ", L"Failed to roll back plugin: ")) +
+                utf::utf8ToWide(res.error().message),
+            ToastTone::Warning);
+      }
+      self->notifyUiChanged();
+      if (cb) cb(std::move(res));
+    }, el::PostScope::Recompose);
+  });
 }
 
 void AppController::pickAndInstallLocalBundle() {

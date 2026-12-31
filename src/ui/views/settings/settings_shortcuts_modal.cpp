@@ -569,12 +569,16 @@ void renderShortcutsModal(const std::shared_ptr<AppController>& ctrl) {
 
                 el::ui::Box(el::Mod().growWeight(1.f));
 
-                const std::wstring count_w =
-                    customized > 0
-                        ? (ctrl->isEnglish()
-                               ? (std::to_wstring(customized) + L" modified")
-                               : (std::to_wstring(customized) + L" 项已自定义"))
-                        : std::wstring(ctrl->tr(L"当前均为默认快捷键", L"All shortcuts are default"));
+                std::wstring count_w;
+                if (customized > 0) {
+                  count_w = std::wstring(ctrl->tr(L"{count} 项已自定义", L"{count} customized"));
+                  const std::wstring count_s = std::to_wstring(customized);
+                  if (const size_t pos = count_w.find(L"{count}"); pos != std::wstring::npos) {
+                    count_w.replace(pos, 7, count_s);
+                  }
+                } else {
+                  count_w = std::wstring(ctrl->tr(L"当前均为默认快捷键", L"All shortcuts are default"));
+                }
                 el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
                 cf.size = 12.5f;
                 el::ui::TextProps cp{count_w, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};

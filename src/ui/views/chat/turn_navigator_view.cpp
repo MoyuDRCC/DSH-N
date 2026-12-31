@@ -424,10 +424,10 @@ void renderTurnNavigator(const std::shared_ptr<AppController>& ctrl,
                                  .translate(slide_dx, anim_top);
 
     el::ui::Key(0xD522u, [&]() { el::EmitOverlay(os, panel_spec, std::move(panel_mod), [&]() {
-      const std::wstring fallback_turn =
-          ctrl->isEnglish()
-              ? (L"Turn " + std::to_wstring(pv.turn))
-              : (L"第 " + std::to_wstring(pv.turn) + L" 轮");
+      std::wstring fallback_turn(ctrl->tr(L"第 {turn} 轮", L"Turn {turn}"));
+      if (const size_t pos = fallback_turn.find(L"{turn}"); pos != std::wstring::npos) {
+        fallback_turn.replace(pos, 6, std::to_wstring(pv.turn));
+      }
       const std::wstring& prompt_str = pv.prompt.empty() ? fallback_turn : pv.prompt;
 
       el::FontSpec pf = el::Tok::font(el::Tk::kFontBase);

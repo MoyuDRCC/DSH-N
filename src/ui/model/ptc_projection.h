@@ -2,6 +2,7 @@
 
 #include "compat/session_types.h"
 #include "ui/model/chat_models.h"
+#include "ui/model/model_i18n.h"
 #include "ui/model/trajectory_projector.h"
 
 #include <cstddef>
@@ -29,7 +30,8 @@ public:
   void attachToRunCodeItem(const std::string& call_id,
                            const std::string& raw_args,
                            bool english,
-                           ChatDisplayItem& item) const;
+                           ChatDisplayItem& item,
+                           const TrFn& tr = {}) const;
 
   // 父级 run_code 结束或轮次中断时，结算名下仍悬挂的运行中子调用，避免历史子调用误标 running
   void settleParent(const std::string& root_call_id);

@@ -590,6 +590,41 @@ void renderDiscoverTab(const std::shared_ptr<AppController>& ctrl,
   });
 }
 
+// 窄屏详情顶部返回栏：左右 20px 页面边距、返回按钮 44px 触控高度，点击后回到插件列表
+void renderPluginWorkspaceMobileBar(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal,
+                                    el::State<bool> mobile_detail, PluginWorkspaceFocusRefs* focus_refs) {
+  el::EmitSpec bar;
+  bar.kind = el::ComponentKind::Box;
+  bar.layout = el::LayoutKind::Column;
+  bar.hitTestable = false;
+  el::Emit(bar, el::Mod().fillMaxWidth().background(pal.bg_canvas), [&]() {
+    el::ui::Row(el::Mod().fillMaxWidth().padding(12.f, 8.f, 20.f, 8.f), [&]() {
+      el::ui::Key(pluginWorkspaceHash("plugins_mobile_back"), [&]() {
+        el::EmitSpec wrap;
+        wrap.kind = el::ComponentKind::Box;
+        wrap.layout = el::LayoutKind::Stack;
+        wrap.hitTestable = false;
+        const el::NodeRef wrap_ref = el::Emit(wrap, el::Mod(), [&]() {
+          renderHoverSurface(
+              el::LayoutKind::Row,
+              el::Mod().fixedHeight(44.f).padding(8.f, 0.f).gapSize(6.f).alignItems(el::Align::Center)
+                  .cursorShape(el::CursorShape::Hand),
+              el::Color(0u), pal.bg_hover, 9.f, el::Color(0u), 0.f,
+              el::ui::makeActivatableHandler([mobile_detail]() mutable { mobile_detail.set(false); }),
+              [&]() {
+                renderDshIcon(DshIcon::ChevronLeft, 18.f, pal.text_primary);
+                renderPluginWorkspaceText(ctrl->tr(L"返回插件列表", L"Back to plugins"), 13.f, 400,
+                                          el::Tk::kColorTextPrimary);
+              },
+              pal.bg_active, true);
+        });
+        if (focus_refs) focus_refs->back_button = wrap_ref;
+      });
+    });
+    el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
+  });
+}
+
 }  // namespace
 
 void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<double> last_drag_click) {
@@ -615,6 +650,13 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
   auto last_uninstall_official = el::ui::UseState(false);
   auto confirm_install_entry = el::ui::UseState(std::optional<plugin::MarketCatalogEntry>{});
   auto discover_filter = el::ui::UseState(DiscoverFilterState{});
+  // 页面窄屏（<768px）单栏：列表与详情互斥显示，详情顶部提供返回列表按钮
+  const bool compact_page = (el::currentWindow() ? el::currentWindow()->size().w : 1440.f) < 768.f;
+  auto mobile_detail = el::ui::UseState(false);
+  auto mobile_view_seen = el::ui::UseState(std::string{});
+  auto mobile_detail_seen = el::ui::UseState(false);
+  auto workspace_focus_refs = el::ui::UseMemo<std::shared_ptr<PluginWorkspaceFocusRefs>>(
+      0x504C5547u, []() { return std::make_shared<PluginWorkspaceFocusRefs>(); });
 
   // 进入插件页时检测外部 cordis.patch.yml 变更并刷新空闲连接器账号态；离开插件主面板时清理局部瞬态弹窗并归还预览图共享预算
   el::ui::UseEffectCleanup(0u, [weak_conn = std::weak_ptr<ConnectorsController>(conn)]() {
@@ -765,6 +807,38 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
       if (cur_route.kind != PluginViewRoute::Kind::List) {
         route.set(cur_route = {PluginViewRoute::Kind::List, {}, false, {}});
       }
+    }
+  }
+
+  // 选中条目/路由变化时同步窄屏视图：进入详情则显示详情，回到列表/空态则显示列表。
+  // 返回按钮不改路由与选中键，因此不会被这里重新打开详情。
+  if (on_installed) {
+    const bool detail_view_active =
+        cur_route.kind == PluginViewRoute::Kind::PackageDetail ||
+        cur_route.kind == PluginViewRoute::Kind::RowDetail ||
+        (cur_route.kind == PluginViewRoute::Kind::List &&
+         (pluginWorkspaceSelectionIsConnectorDetail(selected_key.get()) ||
+          pluginWorkspaceSelectionIsSection(selected_key.get())));
+    const std::string view_key = std::to_string(static_cast<int>(cur_route.kind)) + ":" + cur_route.target_id + ":" +
+                                 cur_route.row_id + ":" + selected_key.get();
+    if (mobile_view_seen.peek() != view_key) {
+      mobile_view_seen.mutate() = view_key;
+      mobile_detail.mutate() = detail_view_active;
+    }
+  }
+  // 窄屏进入详情聚焦返回按钮、回到列表聚焦当前条目，避免焦点留在已隐藏的子树里
+  const bool detail_pane_visible = !compact_page || mobile_detail.get();
+  if (mobile_detail_seen.peek() != detail_pane_visible) {
+    mobile_detail_seen.mutate() = detail_pane_visible;
+    if (compact_page) {
+      el::postDelayed(0.0, [detail_pane_visible, workspace_focus_refs]() {
+        const el::NodeRef target = detail_pane_visible
+                                       ? workspace_focus_refs->back_button
+                                       : (workspace_focus_refs->selected_entry.valid()
+                                              ? workspace_focus_refs->selected_entry
+                                              : workspace_focus_refs->first_entry);
+        if (target.valid()) el::focusFirstIn(target, false);
+      });
     }
   }
 
@@ -996,59 +1070,90 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
         renderPluginWorkspaceThirdPartyTab(ctrl, pluginWorkspaceThirdPartyTabId(cur_tab), pal);
       });
     } else if (workspace_mode) {
+      const bool show_detail_pane = !compact_page || mobile_detail.get();
       const float sidebar_w = ctrl->pluginWorkspaceSidebarWidth();
-      const float right_pane_w = std::max(1.f, resolveCenterPaneWidth(ctrl) - sidebar_w - 0.5f);
-      const float hpad = right_pane_w < 560.f ? 20.f : kPluginWorkspaceDetailPaddingX;
+      const float right_pane_w =
+          std::max(1.f, resolveCenterPaneWidth(ctrl) - (compact_page ? 0.f : sidebar_w) - 0.5f);
+      const float hpad = (compact_page || right_pane_w < 560.f) ? 20.f : kPluginWorkspaceDetailPaddingX;
+      const float top_pad = compact_page ? 20.f : kPluginWorkspaceDetailPaddingTop;
       const float content_w = std::min(kPluginWorkspaceContentMaxWidth, std::max(120.f, right_pane_w - 2.f * hpad));
       el::ui::Stack(el::Mod().fillMaxWidth().growWeight(1.f).clipContent(), [&]() {
-      el::ui::Row(el::Mod().fillMaxWidth().growWeight(1.f).clipContent(), [&]() {
-        el::ui::Key(pluginWorkspaceHash("plugins_workspace:sidebar"), [&]() {
-          renderPluginWorkspaceSidebar(
-              ctrl, workspace_groups, workspace_search.get(), selected_key.get(), pal,
-              [workspace_search, ctrl](std::wstring value) {
-                workspace_search.set(std::move(value));
-                ctrl->setPluginWorkspaceSearch(workspace_search.peek());
-              },
-              nav_callbacks);
-        });
-        el::ui::Box(el::Mod().fixedWidth(0.5f).fillMaxHeight().background(pal.border_hairline));
-        el::ui::Key(pluginWorkspaceHash(scroll_key), [&]() {
-          el::ui::ScrollProps sp;
-          sp.onOffsetObserved = [header_scroll_y](float raw_offset) mutable {
-            if (!header_scroll_y.valid()) return;
-            const float next = pluginWorkspaceHeaderDividerVisible(raw_offset) ? 1.f : 0.f;
-            if (next != header_scroll_y.peek()) header_scroll_y.set(next);
-          };
-          el::ui::Scroll(std::move(sp), el::Mod().fillMaxHeight().growWeight(1.f), [&]() {
-            el::ui::Column(el::Mod().fillMaxWidth().padding(hpad, kPluginWorkspaceDetailPaddingTop, hpad,
-                                                  kPluginWorkspaceDetailPaddingBottom),
-                           [&]() {
-              el::ui::Column(el::Mod().fillMaxWidth().alignItems(el::Align::Center), [&]() {
-                el::ui::Column(el::Mod().fillMaxWidth().maxSize(content_w, el::kInfinity).gapSize(28.f), [&]() {
-                  render_routed_content();
+        el::ui::Row(el::Mod().fillMaxWidth().growWeight(1.f).clipContent(), [&]() {
+          // 窄屏单栏：列表与详情互斥显示；隐藏侧零宽裁剪 + inert 保持挂载，保留搜索、分组展开与滚动位置
+          const bool sidebar_visible = !compact_page || !mobile_detail.get();
+          el::EmitSpec side_spec;
+          side_spec.kind = el::ComponentKind::Box;
+          side_spec.layout = el::LayoutKind::Column;
+          side_spec.hitTestable = sidebar_visible;
+          side_spec.inert = !sidebar_visible;
+          el::Modifier side_mod = sidebar_visible
+              ? (compact_page ? el::Mod().growWeight(1.f).fillMaxHeight()
+                              : el::Mod().fixedWidth(sidebar_w).fillMaxHeight())
+              : el::Mod().fixedWidth(0.f).fillMaxHeight().clipContent().opacity(0.f);
+          el::Emit(side_spec, std::move(side_mod), [&]() {
+            el::ui::Key(pluginWorkspaceHash("plugins_workspace:sidebar"), [&]() {
+              renderPluginWorkspaceSidebar(
+                  ctrl, workspace_groups, workspace_search.get(), selected_key.get(), pal,
+                  [workspace_search, ctrl](std::wstring value) {
+                    workspace_search.set(std::move(value));
+                    ctrl->setPluginWorkspaceSearch(workspace_search.peek());
+                  },
+                  nav_callbacks, compact_page, workspace_focus_refs.get());
+            });
+          });
+          if (!compact_page) {
+            el::ui::Box(el::Mod().fixedWidth(0.5f).fillMaxHeight().background(pal.border_hairline));
+          }
+          el::EmitSpec detail_spec;
+          detail_spec.kind = el::ComponentKind::Box;
+          detail_spec.layout = el::LayoutKind::Column;
+          detail_spec.hitTestable = show_detail_pane;
+          detail_spec.inert = !show_detail_pane;
+          el::Modifier detail_mod = show_detail_pane
+              ? el::Mod().growWeight(1.f).fillMaxHeight()
+              : el::Mod().fixedWidth(0.f).fillMaxHeight().clipContent().opacity(0.f);
+          el::Emit(detail_spec, std::move(detail_mod), [&]() {
+            if (compact_page) renderPluginWorkspaceMobileBar(ctrl, pal, mobile_detail, workspace_focus_refs.get());
+            el::ui::Key(pluginWorkspaceHash(scroll_key), [&]() {
+              el::ui::ScrollProps sp;
+              sp.onOffsetObserved = [header_scroll_y](float raw_offset) mutable {
+                if (!header_scroll_y.valid()) return;
+                const float next = pluginWorkspaceHeaderDividerVisible(raw_offset) ? 1.f : 0.f;
+                if (next != header_scroll_y.peek()) header_scroll_y.set(next);
+              };
+              el::ui::Scroll(std::move(sp), el::Mod().fillMaxWidth().growWeight(1.f), [&]() {
+                el::ui::Column(el::Mod().fillMaxWidth().padding(hpad, top_pad, hpad,
+                                                      kPluginWorkspaceDetailPaddingBottom),
+                               [&]() {
+                  el::ui::Column(el::Mod().fillMaxWidth().alignItems(el::Align::Center), [&]() {
+                    el::ui::Column(el::Mod().fillMaxWidth().maxSize(content_w, el::kInfinity).gapSize(28.f), [&]() {
+                      render_routed_content();
+                    });
+                  });
                 });
               });
             });
           });
         });
-      });
-      // 覆盖在侧栏右缘的 10px 跨骑拖拽热区：支持指针拖动与键盘（←/→ 16px、Home/End）调宽
-      el::EmitSpec handle_layer;
-      handle_layer.kind = el::ComponentKind::Box;
-      handle_layer.layout = el::LayoutKind::Row;
-      handle_layer.hitTestable = false;
-      el::EmitSpec spacer;
-      spacer.kind = el::ComponentKind::Box;
-      spacer.layout = el::LayoutKind::Leaf;
-      spacer.hitTestable = false;
-      spacer.inert = true;
-      el::Emit(handle_layer, el::Mod().fillMaxSize(), [&]() {
-        el::Emit(spacer, el::Mod().fixedWidth(std::max(0.f, sidebar_w - 5.f)).fillMaxHeight());
-        renderVerticalDragSplitter(pal, false, sidebar_w, false,
-                                   [ctrl](float w) { ctrl->setPluginWorkspaceSidebarWidth(w); },
-                                   false, 10.f, 0.f, true,
-                                   kPluginWorkspaceSidebarMinWidth, kPluginWorkspaceSidebarMaxWidth);
-      });
+        // 覆盖在侧栏右缘的 10px 跨骑拖拽热区（仅桌面双栏）：支持指针拖动与键盘（←/→ 16px、Home/End）调宽
+        if (!compact_page) {
+          el::EmitSpec handle_layer;
+          handle_layer.kind = el::ComponentKind::Box;
+          handle_layer.layout = el::LayoutKind::Row;
+          handle_layer.hitTestable = false;
+          el::EmitSpec spacer;
+          spacer.kind = el::ComponentKind::Box;
+          spacer.layout = el::LayoutKind::Leaf;
+          spacer.hitTestable = false;
+          spacer.inert = true;
+          el::Emit(handle_layer, el::Mod().fillMaxSize(), [&]() {
+            el::Emit(spacer, el::Mod().fixedWidth(std::max(0.f, sidebar_w - 5.f)).fillMaxHeight());
+            renderVerticalDragSplitter(pal, false, sidebar_w, false,
+                                       [ctrl](float w) { ctrl->setPluginWorkspaceSidebarWidth(w); },
+                                       false, 10.f, 0.f, true,
+                                       kPluginWorkspaceSidebarMinWidth, kPluginWorkspaceSidebarMaxWidth);
+          });
+        }
       });
     } else {
       el::ui::Key(pluginWorkspaceHash(scroll_key), [&]() {

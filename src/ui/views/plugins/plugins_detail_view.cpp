@@ -10,6 +10,7 @@
 #include "ui/widgets/form_controls.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -285,6 +286,25 @@ void renderPluginRailFact(std::wstring_view label, std::wstring_view value, bool
   });
 }
 
+// 保活面板：子树始终挂载，仅切换可见性；隐藏态置零尺寸并裁剪 + inert，既不占布局也保留表单草稿
+void renderDetailKeepAlivePanel(bool visible, el::Modifier visible_mod, el::Slot content) {
+  el::EmitSpec spec;
+  spec.kind = el::ComponentKind::Box;
+  spec.layout = el::LayoutKind::Stack;
+  spec.hitTestable = visible;
+  spec.inert = !visible;
+  el::Modifier mod = visible ? std::move(visible_mod)
+                             : el::Mod().fixedWidth(0.f).fixedHeight(0.f).clipContent().opacity(0.f);
+  el::Emit(spec, std::move(mod), std::move(content));
+}
+
+// 替换本地化文案中的 {key} 占位符（如回滚目标版本）
+std::wstring replaceDetailPlaceholder(std::wstring_view tmpl, std::wstring_view key, std::wstring_view val) {
+  std::wstring out(tmpl);
+  if (const size_t pos = out.find(key); pos != std::wstring::npos) out.replace(pos, key.size(), val);
+  return out;
+}
+
 
 }  // namespace
 
@@ -386,11 +406,15 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
     const auto conn = ctrl->connectorsController();
     const bool is_official_connector = p.manifest.official_connector;
     const bool is_builtin_config = isBuiltinPluginConfigView(p);
-    const bool show_enable_switch = is_official_connector || p.manifest.experimental || p.manifest.on_demand_official ||
+    const bool show_enable_toggle = is_official_connector || p.manifest.experimental || p.manifest.on_demand_official ||
                                     !p.manifest.default_enabled || p.manifest.user_toggleable ||
                                     p.manifest.source == plugin::PluginSource::Bundle;
-    const bool show_uninstall_btn = is_official_connector || p.manifest.source == plugin::PluginSource::Bundle;
+    const bool can_uninstall = is_official_connector || p.manifest.source == plugin::PluginSource::Bundle;
+    const bool direct_uninstall = is_official_connector;
+    const bool more_uninstall = can_uninstall && !direct_uninstall;
     const bool connector_busy = is_official_connector && conn && conn->isOfficialConnectorBusy(p.manifest.id);
+    const bool package_busy = ctrl->isExternalPluginInstalling();
+    const bool action_busy = connector_busy || package_busy;
     const std::optional<plugin::ConnectorAccountEntry> connector_account =
         (is_official_connector && p.enabled_intent && conn) ? conn->findAccountForPlugin(p.manifest.id) : std::nullopt;
 
@@ -404,9 +428,11 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
     const bool has_config = !is_official_connector && (has_custom_card || !p.manifest.config_schema.empty());
     const bool has_preview = hasConnectorPreviewImage(p.manifest.id);
 
-    // 当前内容列宽：hero 双列与主栏/rail 布局随宽度自适应，窄宽时退化为单列
-    const float right_pane_w = std::max(1.f, resolveCenterPaneWidth(ctrl) - ctrl->pluginWorkspaceSidebarWidth() - 0.5f);
-    const float hpad = right_pane_w < 560.f ? 20.f : kPluginWorkspaceDetailPaddingX;
+    // 当前内容列宽：页面窄屏单栏时不扣侧栏宽，边距收为 20px；宽布局下 hero 与主栏/rail 自适应
+    const bool page_compact = (el::currentWindow() ? el::currentWindow()->size().w : 1440.f) < 768.f;
+    const float right_pane_w = std::max(
+        1.f, resolveCenterPaneWidth(ctrl) - (page_compact ? 0.f : ctrl->pluginWorkspaceSidebarWidth()) - 0.5f);
+    const float hpad = (page_compact || right_pane_w < 560.f) ? 20.f : kPluginWorkspaceDetailPaddingX;
     const float content_w = std::min(kPluginWorkspaceContentMaxWidth, std::max(120.f, right_pane_w - 2.f * hpad));
 
     auto detail_tab = el::ui::UseState(std::string("settings"));
@@ -422,7 +448,7 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
     }
     const bool show_tabs = !is_builtin_config;
     const bool info_active = show_tabs && compact_detail && detail_info.get();
-    const bool overview_active = show_tabs && !info_active && tab_key == "overview";
+    const bool overview_active = show_tabs && !info_active && tab_key == "overview" && has_overview;
     auto selectDetailTab = [detail_tab, detail_info](std::string key) mutable {
       if (key == "information") {
         detail_info.set(true);
@@ -432,19 +458,93 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
       detail_info.set(false);
     };
 
+    // 普通可移除 bundle 的卸载收进「更多」菜单；官方连接器保持直接卸载入口
+    auto requestUninstall = [confirm_uninstall_id, pid = p.manifest.id]() { confirm_uninstall_id.set(pid); };
+    auto renderMoreMenu = [&]() {
+      auto menu_open = el::ui::UseState(false);
+      el::ui::PopoverProps mp;
+      mp.placement = el::Placement::BelowEnd;
+      mp.trigger = el::ui::PopoverTrigger::Click;
+      mp.onOpenChange = [menu_open](bool v) mutable { menu_open.set(v); };
+      mp.showArrow = false;
+      mp.autoClose = true;
+      mp.menuSurface = true;
+      mp.width = 148.f;
+      mp.anchorMargin = 4.f;
+      mp.paddingX = 4.f;
+      mp.paddingY = 4.f;
+      mp.radius = 10.f;
+      mp.disabled = action_busy;
+      el::ui::Popover(
+          mp,
+          [&]() {
+            renderDshTooltip(ctrl->tr(L"更多", L"More"), el::Placement::AboveEnd, [&]() {
+              renderHoverSurface(
+                  el::LayoutKind::Row,
+                  el::Mod().fixedWidth(36.f).fixedHeight(36.f).alignItems(el::Align::Center)
+                      .justifyContent(el::Justify::Center).cursorShape(el::CursorShape::Hand)
+                      .opacity(action_busy ? 0.45f : 1.f),
+                  el::Color(0u), pal.bg_hover, 9.f, pal.border_card, 0.5f, el::EventFn{},
+                  [&]() { renderDshIcon(DshIcon::MoreHorizontal, 16.f, pal.text_secondary); });
+            }, {}, 300);
+          },
+          [&]() {
+            el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
+              renderHoverSurface(
+                  el::LayoutKind::Row,
+                  el::Mod().fillMaxWidth().padding(8.f, 6.f).gapSize(8.f).alignItems(el::Align::Center)
+                      .cursorShape(el::CursorShape::Hand),
+                  el::Color(0u), pal.hover_danger, 6.f, el::Color(0u), 0.f,
+                  el::ui::makeClickHandler([menu_open, requestUninstall]() mutable {
+                    menu_open.set(false);
+                    requestUninstall();
+                  }),
+                  [&]() {
+                    renderDshIcon(DshIcon::Trash, 14.f, pal.danger);
+                    renderDetailTextView(ctrl->tr(L"卸载", L"Uninstall"), 12.5f, 20.f, 400, el::Tk::kColorDanger);
+                  });
+            });
+          });
+    };
+
     auto renderActions = [&]() {
-      if (!show_uninstall_btn && !show_enable_switch) return;
+      if (!can_uninstall && !show_enable_toggle) return;
       el::ui::Row(el::Mod().fillMaxWidth().gapSize(10.f).alignItems(el::Align::Center), [&]() {
-        if (show_uninstall_btn) {
+        // 详情启停改为带文字按钮；plugins.detail.toggle 槽位有贡献时在操作行内交给它接管
+        if (show_enable_toggle) {
+          if (ctrl->uiPluginHost().seatHasEntries("plugins.detail.toggle")) {
+            el::ui::Row(el::Mod().fixedHeight(36.f), [&]() {
+              ctrl->uiPluginHost().renderSeat(pal, "plugins.detail.toggle", 36.f, 132.f);
+            });
+          } else {
+            const bool enabled = p.enabled_intent;
+            el::ui::Key(pluginFormKeyHash("detail:enable_btn"), [&, enabled]() {
+              emitPluginDetailBtn(
+                  enabled ? ctrl->tr(L"停用插件", L"Disable") : ctrl->tr(L"启用插件", L"Enable"),
+                  [ctrl, conn, is_official_connector, pid = p.manifest.id, enabled]() {
+                    const bool next_on = !enabled;
+                    if (is_official_connector) {
+                      if (conn) conn->setOfficialConnectorEnabledAsync(pid, next_on, true);
+                    } else {
+                      ctrl->setPluginEnabledUi(pid, next_on);
+                    }
+                  },
+                  enabled ? el::ui::ButtonType::Default : el::ui::ButtonType::Primary,
+                  el::ControlSize::Md, action_busy);
+            });
+          }
+        }
+        if (direct_uninstall) {
           el::ui::Key(pluginFormKeyHash("detail:uninstall_btn"), [&]() {
             renderHoverSurface(
                 el::LayoutKind::Row,
-                el::Mod().fixedHeight(36.f).padding(12.f, 0.f).gapSize(6.f).opacity(connector_busy ? 0.45f : 1.f)
-                    .alignItems(el::Align::Center).cursorShape(connector_busy ? el::CursorShape::NotAllowed : el::CursorShape::Hand),
-                el::Color(0u), connector_busy ? el::Color(0u) : pal.hover_danger, 9.f, pal.danger.withAlpha(0.55f), 0.5f,
-                connector_busy ? el::EventFn{} : el::EventFn([confirm_uninstall_id, pid = p.manifest.id](el::Event& ev) mutable {
+                el::Mod().fixedHeight(36.f).padding(12.f, 0.f).gapSize(6.f).opacity(action_busy ? 0.45f : 1.f)
+                    .alignItems(el::Align::Center)
+                    .cursorShape(action_busy ? el::CursorShape::NotAllowed : el::CursorShape::Hand),
+                el::Color(0u), action_busy ? el::Color(0u) : pal.hover_danger, 9.f, pal.danger.withAlpha(0.55f), 0.5f,
+                action_busy ? el::EventFn{} : el::EventFn([requestUninstall](el::Event& ev) mutable {
                   if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                    confirm_uninstall_id.set(pid); ev.stop(); return true;
+                    requestUninstall(); ev.stop(); return true;
                   }
                   return false;
                 }),
@@ -452,23 +552,10 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
                   renderDshIcon(DshIcon::Trash, 13.f, pal.danger);
                   renderDetailTextView(ctrl->tr(L"卸载", L"Uninstall"), 13.f, 20.f, 500, el::Tk::kColorDanger);
                 },
-                el::Color(0u), false, connector_busy);
+                el::Color(0u), false, action_busy);
           });
         }
-        if (show_enable_switch) {
-          el::ui::Key(pluginFormKeyHash("detail:enable_sw"), [&]() {
-            el::ui::Row(el::Mod().fixedHeight(36.f).alignItems(el::Align::Center), [&]() {
-              renderMonochromeSwitch(pal, p.enabled_intent, connector_busy,
-                                     [ctrl, conn, is_official_connector, pid = p.manifest.id](bool next_on) {
-                                       if (is_official_connector) {
-                                         if (conn) conn->setOfficialConnectorEnabledAsync(pid, next_on, true);
-                                       } else {
-                                         ctrl->setPluginEnabledUi(pid, next_on);
-                                       }
-                                     });
-            });
-          });
-        }
+        if (more_uninstall) renderMoreMenu();
       });
     };
 
@@ -581,7 +668,7 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
           renderPluginAuxiliarySection(ctrl, p, pal);
           ctrl->uiPluginHost().renderSeat(
               pal,
-              "plugins.detail.actions,plugins.detail.badge,plugins.detail.section,plugins.row.config,plugins.section.detail,plugins.bundle.activation,plugins.bundle.config",
+              "plugins.detail.actions,plugins.detail.badge,plugins.detail.section,plugins.row.config,plugins.section.detail,plugins.bundle.activation,plugins.bundle.config,plugins.bundle.settings",
               32.f);
         });
         return;
@@ -598,7 +685,7 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
           renderPluginAuxiliarySection(ctrl, p, pal);
           ctrl->uiPluginHost().renderSeat(
               pal,
-              "plugins.detail.actions,plugins.detail.badge,plugins.detail.section,plugins.row.config,plugins.section.detail,plugins.bundle.activation,plugins.bundle.config",
+              "plugins.detail.actions,plugins.detail.badge,plugins.detail.section,plugins.row.config,plugins.section.detail,plugins.bundle.activation,plugins.bundle.config,plugins.bundle.settings",
               32.f);
           renderPluginComponentsArea(ctrl, p, pal, cur, route);
         });
@@ -619,34 +706,52 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
             const std::string& pkg_id = !p.manifest.package_name.empty() ? p.manifest.package_name : p.manifest.id;
             renderPluginRailFact(ctrl->tr(L"包名", L"Package name"), utf::utf8ToWide(pkg_id), true);
           });
-        });
-      };
-
-      auto renderMain = [&]() {
-        if (overview_active) {
-          el::ui::Key(pluginFormKeyHash("detail:markdown"), [&]() {
-            renderPluginMarkdownDetailCard(ctrl, pal, detail_u8, false);
-          });
-          return;
-        }
-        renderSettingsBody();
-      };
-
-      // 4) 内容两栏：主栏 + 260px 版本信息 rail；窄宽时版本信息改为独立标签页
-      if (compact_detail) {
-        el::ui::Column(el::Mod().fillMaxWidth().gapSize(32.f), [&]() {
-          if (info_active) {
-            renderRail();
-          } else {
-            renderMain();
+          // 版本 rail 内的本地包操作（npm registry 检查在 DSH-N 不存在）：安装包升级与回滚
+          const bool can_update = !is_official_connector && p.manifest.source == plugin::PluginSource::Bundle;
+          if (can_update || !p.last_good_version.empty()) {
+            el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
+              if (can_update) {
+                emitPluginDetailBtn(
+                    ctrl->tr(L"从安装包更新…", L"Update from package…"),
+                    [ctrl]() {
+                      if (const std::wstring path = ctrl->pickPackageFileForPluginInstall(); !path.empty()) {
+                        ctrl->updatePluginFromPathAsync(std::filesystem::path(path));
+                      }
+                    },
+                    el::ui::ButtonType::Default, el::ControlSize::Sm, action_busy);
+              }
+              if (!p.last_good_version.empty()) {
+                const std::wstring rollback_label = replaceDetailPlaceholder(
+                    ctrl->tr(L"回滚到 {version}", L"Roll back to {version}"), L"{version}",
+                    formatPluginVersionBadge(p.last_good_version));
+                emitPluginDetailBtn(
+                    rollback_label,
+                    [ctrl, pid = p.manifest.id]() { ctrl->rollbackPluginAsync(pid); },
+                    el::ui::ButtonType::Default, el::ControlSize::Sm, action_busy);
+              }
+            });
           }
         });
-      } else {
-        el::ui::Row(el::Mod().fillMaxWidth().gapSize(64.f).alignItems(el::Align::Start), [&]() {
-          el::ui::Column(el::Mod().growWeight(1.f), [&]() { renderMain(); });
-          el::ui::Column(el::Mod().fixedWidth(260.f), [&]() { renderRail(); });
-        });
-      }
+      };
+
+      // 4) 内容两栏：主栏（设置/概述）与 260px 版本信息 rail；窄宽时三面板经标签切换
+      // 设置、概述、版本信息始终挂载，仅切换可见性，避免切标签丢失未保存的表单草稿
+      auto renderMainPanel = [&]() {
+        renderDetailKeepAlivePanel(!info_active && !overview_active, el::Mod().fillMaxWidth(), renderSettingsBody);
+        if (has_overview) {
+          renderDetailKeepAlivePanel(overview_active, el::Mod().fillMaxWidth(), [&]() {
+            el::ui::Key(pluginFormKeyHash("detail:markdown"), [&]() {
+              renderPluginMarkdownDetailCard(ctrl, pal, detail_u8, false);
+            });
+          });
+        }
+      };
+      el::ui::Row(el::Mod().fillMaxWidth().gapSize(compact_detail ? 0.f : 64.f).alignItems(el::Align::Start), [&]() {
+        renderDetailKeepAlivePanel(!info_active, el::Mod().growWeight(1.f), renderMainPanel);
+        renderDetailKeepAlivePanel(!compact_detail || info_active,
+                                   compact_detail ? el::Mod().growWeight(1.f) : el::Mod().fixedWidth(260.f),
+                                   renderRail);
+      });
     });
   });
 }

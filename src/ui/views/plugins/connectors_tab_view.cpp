@@ -4,12 +4,14 @@
 #include "el/widgets/interaction.h"
 #include "plugin/builtins/official_connectors_catalog.h"
 #include "ui/theme/dsh_icons.h"
+#include "ui/theme/i18n_catalog.h"
 #include "ui/views/plugins/connector_preview_image.h"
 #include "ui/views/plugins/custom_mcp_views.h"
 #include "ui/views/plugins/plugins_views.h"
 #include "ui/views/plugins/risk_confirm_modal.h"
 #include "ui/widgets/dsh_tooltip.h"
 #include "ui/widgets/form_controls.h"
+#include "ui/widgets/localized_text.h"
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
@@ -204,7 +206,6 @@ void renderConnectorsTabView(
     std::function<void()> on_open_add_custom,
     std::function<void()> on_open_import) {
   if (!ctrl) return;
-  const bool en = ctrl->isEnglish();
 
   el::ui::Key(fnv1a64("connectors_tab_view"), [&]() {
     el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
@@ -228,11 +229,11 @@ void renderConnectorsTabView(
         const std::string& failed_id = conn->lastConnectorSwitchFailedId();
         std::wstring failed_name = utf::utf8ToWide(failed_id);
         if (const auto* spec = plugin::findOfficialConnectorById(failed_id)) {
-          failed_name = utf::utf8ToWide(en ? spec->title_en : spec->title_zh);
+          std::wstring translated = translateUtf8Pair(spec->title_zh, spec->title_en);
+          if (!translated.empty()) failed_name = std::move(translated);
         }
         const std::wstring notice_w =
-            en ? (L"Couldn’t switch " + failed_name + L" on or off.")
-               : (L"无法开启或关闭 " + failed_name);
+            trFormat(L"无法开启或关闭 {name}", L"Couldn’t switch {name} on or off.", {{L"name", failed_name}});
         el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
           renderTabText(notice_w, 13.f, 18.f, 400, el::Tk::kColorTextSecondary, el::Mod().growWeight(1.f));
           renderCompactBtn(pal, ctrl->tr(L"关闭", L"Close"), false, false,
@@ -247,8 +248,8 @@ void renderConnectorsTabView(
           const bool installed = info.has_value() && info->installed;
           const bool enabled = installed && info->enabled_intent;
           const bool busy = conn && conn->isOfficialConnectorBusy(spec.id);
-          const std::wstring title_w = utf::utf8ToWide(en ? spec.title_en : spec.title_zh);
-          const std::wstring desc_w = utf::utf8ToWide(en ? spec.desc_en : spec.desc_zh);
+          const std::wstring title_w = translateUtf8Pair(spec.title_zh, spec.title_en);
+          const std::wstring desc_w = translateUtf8Pair(spec.desc_zh, spec.desc_en);
 
           el::ui::Key(fnv1a64("official_conn_row:" + spec.id), [&]() {
             renderHoverSurface(
@@ -342,8 +343,8 @@ void renderConnectorPreviewPage(
       const auto info = ctrl->pluginManager().getPluginInfo(spec->id);
       const bool installed = info.has_value() && info->installed;
       const bool busy = conn && conn->isOfficialConnectorBusy(spec->id);
-      const std::wstring title_w = utf::utf8ToWide(en ? spec->title_en : spec->title_zh);
-      const std::wstring desc_w = utf::utf8ToWide(en ? spec->desc_en : spec->desc_zh);
+      const std::wstring title_w = translateUtf8Pair(spec->title_zh, spec->title_en);
+      const std::wstring desc_w = translateUtf8Pair(spec->desc_zh, spec->desc_en);
 
       // 2) 头部图标与右侧动作（未安装为 outline sm「安装」，停留期间安装完成后实时切换为 ghost sm「已安装」）
       el::ui::Row(
@@ -441,9 +442,9 @@ void renderConnectorWorkspaceDetail(
         enabled = installed && info->enabled_intent;
         busy = conn && conn->isOfficialConnectorBusy(spec->id);
         supported = spec->supported_on_current_platform();
-        title_w = utf::utf8ToWide(en ? spec->title_en : spec->title_zh);
+        title_w = translateUtf8Pair(spec->title_zh, spec->title_en);
         if (title_w.empty()) title_w = utf::utf8ToWide(spec->id);
-        desc_w = utf::utf8ToWide(en ? spec->desc_en : spec->desc_zh);
+        desc_w = translateUtf8Pair(spec->desc_zh, spec->desc_en);
         art_id = spec->id;
         icon_name = spec->id;
         official_pkg = utf::utf8ToWide(spec->package_name);
@@ -498,7 +499,8 @@ void renderConnectorWorkspaceDetail(
       if (spec && conn && !conn->lastConnectorSwitchFailedId().empty() &&
           conn->lastConnectorSwitchFailedId() == spec->id) {
         el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center).wrapItems(true), [&]() {
-          renderPluginDetailText(en ? (L"Couldn’t switch " + title_w + L" on or off.") : (L"无法开启或关闭 " + title_w),
+          renderPluginDetailText(trFormat(L"无法开启或关闭 {name}", L"Couldn’t switch {name} on or off.",
+                                           {{L"name", title_w}}),
                                  13.f, 400, el::Tk::kColorDanger, el::Mod().growWeight(1.f));
           emitPluginDetailBtn(ctrl->tr(L"关闭", L"Dismiss"), [conn]() { conn->clearConnectorSwitchFailed(); },
                               el::ui::ButtonType::Default, el::ControlSize::Sm);
@@ -568,14 +570,15 @@ void renderConnectorWorkspaceDetail(
   // 自定义 stdio 开启前风险二次确认
   const auto pending = pending_stdio.get();
   if (is_custom) {
-    const bool en_flag = ctrl->isEnglish();
     const std::wstring cmd = pending.has_value() ? utf::utf8ToWide(pending->command) : std::wstring{};
     RiskConfirmModalProps rp;
     rp.open = pending.has_value();
     rp.busy = conn && pending.has_value() && conn->isCustomServerBusy(pending->cordis_row_id);
     rp.title = ctrl->tr(L"运行本地命令？", L"Run a local command?");
-    rp.body = en_flag ? (L"After you enable it, DSH runs “" + cmd + L"” on this computer with your user permissions, outside the sandbox. Enable only commands you trust.")
-                      : (L"启用后，DSH 会以你的用户权限在本机运行“" + cmd + L"”，不经过沙箱。只启用你信任的命令。");
+    rp.body = trFormat(
+        L"启用后，DSH 会以你的用户权限在本机运行“{command}”，不经过沙箱。只启用你信任的命令。",
+        L"After you enable it, DSH runs “{command}” on this computer with your user permissions, outside the sandbox. Enable only commands you trust.",
+        {{L"command", cmd}});
     rp.acknowledge_label = ctrl->tr(L"我了解这个命令会以我的权限运行", L"I understand this command runs with my permissions");
     rp.cancel_label = ctrl->tr(L"取消", L"Cancel");
     rp.confirm_label = ctrl->tr(L"启用并运行", L"Enable and run");
@@ -594,7 +597,6 @@ std::vector<PluginWorkspaceEntry> collectConnectorsWorkspaceEntries(
     const std::shared_ptr<ConnectorsController>& conn) {
   std::vector<PluginWorkspaceEntry> out;
   if (!ctrl) return out;
-  const bool en = ctrl->isEnglish();
   auto add_search_title = [](PluginWorkspaceEntry& e, std::string_view title) {
     if (title.empty()) return;
     std::wstring w = utf::utf8ToWide(title);
@@ -610,7 +612,7 @@ std::vector<PluginWorkspaceEntry> collectConnectorsWorkspaceEntries(
     PluginWorkspaceEntry entry;
     entry.kind = PluginWorkspaceEntryKind::OfficialConnector;
     entry.key = pluginWorkspaceConnectorSelectionKey(spec.id);
-    entry.label = utf::utf8ToWide(en ? spec.title_en : spec.title_zh);
+    entry.label = translateUtf8Pair(spec.title_zh, spec.title_en);
     if (entry.label.empty()) entry.label = utf::utf8ToWide(spec.id);
     entry.icon = spec.id;
     entry.enabled = installed && info->enabled_intent;

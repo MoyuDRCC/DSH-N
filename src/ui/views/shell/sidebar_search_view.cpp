@@ -235,8 +235,7 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
             auto plugin_mode_icons = std::make_shared<std::unordered_map<std::wstring, std::string>>();
             for (const auto& pm : plugin_group_modes) {
               const std::wstring wkey = L"grp_plugin:" + utf::utf8ToWide(pm.full_mode_id);
-              const std::wstring wlbl = utf::utf8ToWide(
-                  ctrl->isEnglish() ? (pm.label_en.empty() ? pm.label_zh : pm.label_en) : pm.label_zh);
+              const std::wstring wlbl = translateUtf8Pair(pm.label_zh, pm.label_en);
               view_items.push_back({wkey, wlbl});
               (*plugin_mode_icons)[wkey] = pm.icon.empty() ? "grid" : pm.icon;
             }
@@ -268,8 +267,7 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
               for (const auto& pm : frame_ctx.viewOptionPluginMenus()) {
                 if (!evalPluginMenuWhen(pm.when, hdr_eval_ctx)) continue;
                 const std::wstring wkey = L"vpm:" + utf::utf8ToWide(pm.plugin_id + ":" + pm.menu_id);
-                const std::wstring wlbl = utf::utf8ToWide(
-                    ctrl->isEnglish() ? (pm.label_en.empty() ? pm.label_zh : pm.label_en) : pm.label_zh);
+                const std::wstring wlbl = translateUtf8Pair(pm.label_zh, pm.label_en);
                 view_items.push_back({wkey, wlbl, {}, pm.disabled, pm.divided || first_vpm, pm.danger});
                 (*view_plugin_menus)[wkey] = pm;
                 first_vpm = false;
@@ -464,8 +462,7 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
               for (const auto& pm : frame_ctx.headerAddPluginMenus()) {
                 if (!evalPluginMenuWhen(pm.when, hdr_eval_ctx)) continue;
                 const std::wstring wkey = L"apm:" + utf::utf8ToWide(pm.plugin_id + ":" + pm.menu_id);
-                const std::wstring wlbl = utf::utf8ToWide(
-                    ctrl->isEnglish() ? (pm.label_en.empty() ? pm.label_zh : pm.label_en) : pm.label_zh);
+                const std::wstring wlbl = translateUtf8Pair(pm.label_zh, pm.label_en);
                 add_ws_items.push_back({wkey, wlbl, {}, pm.disabled, pm.divided || first_apm, pm.danger});
                 (*add_plugin_menus)[wkey] = pm;
                 first_apm = false;

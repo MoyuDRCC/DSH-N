@@ -70,7 +70,8 @@ void renderHoverDiffPopoverBody(const std::shared_ptr<AppController>& ctrl, cons
   el::ui::CodeDiffProps dp;
   dp.leftText = lw;
   dp.rightText = rw;
-  dp.leftTitle = ctrl->isEnglish() ? L"Before" : L"原文件";
+  const std::wstring left_title = std::wstring(ctrl->tr(L"原文件", L"Before"));
+  dp.leftTitle = left_title.c_str();
   dp.rightTitle = f.rel_path.c_str();
   dp.language = f.language.empty() ? L"text" : f.language.c_str();
   dp.fontSize = static_cast<float>(ctrl->codeFontSizePx());
@@ -314,8 +315,11 @@ TurnUsageDisplayModel buildTurnUsageDisplayModel(const std::shared_ptr<AppContro
   }
   const std::wstring r_suf =
       ub.reasoning > 0
-          ? (ctrl->isEnglish() ? (L" (" + formatIntWithCommasCard(ub.reasoning) + L" tok reasoning)")
-                               : (L"（其中推理 " + formatIntWithCommasCard(ub.reasoning) + L" tok）"))
+          ? [&]() {
+              std::wstring s = std::wstring(ctrl->tr(L"（其中推理 {tokens} tok）",
+                                                     L" ({tokens} tok reasoning)"));
+              return replaceWideToken(std::move(s), L"{tokens}", formatIntWithCommasCard(ub.reasoning));
+            }()
           : std::wstring{};
   dm.rows.push_back({std::wstring(ctrl->tr(L"输出", L"Output")),
                      formatIntWithCommasCard(ub.output) + L" tok",
@@ -539,9 +543,9 @@ void renderTurnChangedFilesCard(const std::shared_ptr<AppController>& ctrl,
                     [&]() { renderDshIcon(DshIcon::SplitColumns, 18.f, pal.text_secondary); });
 
                 el::ui::Column(el::Mod().growWeight(1.f).gapSize(3.f), [&]() {
-                  const std::wstring hdr = ctrl->isEnglish()
-                                               ? (L"Edited " + std::to_wstring(files.size()) + L" files")
-                                               : (L"已编辑 " + std::to_wstring(files.size()) + L" 个文件");
+                  std::wstring hdr = std::wstring(ctrl->tr(L"已编辑 {count} 个文件",
+                                                            L"Edited {count} files"));
+                  hdr = replaceWideToken(std::move(hdr), L"{count}", std::to_wstring(files.size()));
                   emitCardText(hdr, 13.f, el::Tk::kColorTextPrimary, 500, false, true, el::Mod().fillMaxWidth());
                   if (hdr_hover.get()) {
                     emitCardText(ctrl->tr(L"在侧边栏预览", L"Preview in sidebar"), 11.5f, el::Tk::kColorTextPlaceholder);
@@ -597,8 +601,12 @@ void renderTurnChangedFilesCard(const std::shared_ptr<AppController>& ctrl,
               const std::wstring more_lbl =
                   show_all.get()
                       ? std::wstring(ctrl->tr(L"收起", L"Show less"))
-                      : (ctrl->isEnglish() ? (L"All " + std::to_wstring(files.size()) + L" files")
-                                           : (L"全部 " + std::to_wstring(files.size()) + L" 个文件"));
+                      : [&]() {
+                          std::wstring s = std::wstring(ctrl->tr(L"全部 {count} 个文件",
+                                                                 L"All {count} files"));
+                          return replaceWideToken(std::move(s), L"{count}",
+                                                   std::to_wstring(files.size()));
+                        }();
               renderHoverSurface(
                   el::LayoutKind::Row,
                   el::Mod().fillMaxWidth().fixedHeight(26.f).padding(8.f, 0.f).alignItems(el::Align::Center).gapSize(4.f).cursorShape(el::CursorShape::Hand),
@@ -665,8 +673,11 @@ void renderTurnDeliverablesGrid(const std::shared_ptr<AppController>& ctrl,
       const std::wstring toggle_lbl =
           show_all.get()
               ? std::wstring(ctrl->tr(L"收起", L"Show less"))
-              : (ctrl->isEnglish() ? (L"All " + std::to_wstring(files.size()) + L" files")
-                                   : (L"全部 " + std::to_wstring(files.size()) + L" 个文件"));
+              : [&]() {
+                  std::wstring s = std::wstring(ctrl->tr(L"全部 {count} 个文件",
+                                                         L"All {count} files"));
+                  return replaceWideToken(std::move(s), L"{count}", std::to_wstring(files.size()));
+                }();
       el::ui::Row(
           el::Mod().fillMaxWidth().justifyContent(el::Justify::Center).alignItems(el::Align::Center),
           [&]() {

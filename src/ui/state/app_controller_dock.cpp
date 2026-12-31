@@ -718,6 +718,8 @@ void AppController::loadDockSessionProjectionAsync(
     popts.step_collapse_timing = prefs.step_collapse_timing;
     popts.folded_replies = prefs.folded_replies;
     popts.english = prefs.english;
+    popts.tr = projectionTr();
+    popts.language = prefs.language;
     popts.session_live = session_live;
     popts.include_trajectory = false;
     popts.tools = tools_.get();

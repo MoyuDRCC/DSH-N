@@ -66,8 +66,8 @@ const nlohmann::json* findUsageObj(const nlohmann::json& data) {
 
 }  // namespace
 
-TrajectoryProjector::TrajectoryProjector(std::string workspace_utf8, bool english)
-    : workspace_utf8_(std::move(workspace_utf8)), english_(english) {}
+TrajectoryProjector::TrajectoryProjector(std::string workspace_utf8, bool english, TrFn tr)
+    : workspace_utf8_(std::move(workspace_utf8)), english_(english), tr_(std::move(tr)) {}
 
 void TrajectoryProjector::ensureTurnRow(int turn, uint64_t seq, int64_t time_ms) {
   if (turn <= 0) turn = 1;
@@ -95,7 +95,7 @@ void TrajectoryProjector::ensureTurnRow(int turn, uint64_t seq, int64_t time_ms)
   r.step = 0;
   r.lane = 0;
   r.timestamp_ms = time_ms;
-  r.role_tag = english_ ? (L"Turn " + std::to_wstring(turn)) : (L"第 " + std::to_wstring(turn) + L" 轮");
+  r.role_tag = trTextSub(tr_, english_, L"第 {turn} 轮", L"Turn {turn}", L"{turn}", std::to_wstring(turn));
   r.type = L"turn";
   r.summary = r.role_tag;
   r.inspector.seq = seq;
@@ -155,7 +155,7 @@ void TrajectoryProjector::ensureStepRow(int turn, int step, uint64_t seq, int64_
   r.role_tag = L"#" + std::to_wstring(st.request_num);
   r.type = L"step";
   r.model_badge = utf::utf8ToWide(active_model_);
-  r.summary = (english_ ? L"Step " : L"步骤 ") + std::to_wstring(step) +
+  r.summary = trTextSub(tr_, english_, L"步骤 {step}", L"Step {step}", L"{step}", std::to_wstring(step)) +
               (active_model_.empty() ? L"" : (L" · " + r.model_badge));
   r.inspector.seq = seq;
   r.inspector.turn = turn;
@@ -263,7 +263,7 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
       sit->second.prev_tools_json = prev_tools_json_;
       auto& sr = rows_[sit->second.row_idx];
       sr.model_badge = utf::utf8ToWide(active_model_);
-      sr.summary = (english_ ? L"Step " : L"步骤 ") + std::to_wstring(cur_step) +
+      sr.summary = trTextSub(tr_, english_, L"步骤 {step}", L"Step {step}", L"{step}", std::to_wstring(cur_step)) +
                    (active_model_.empty() ? L"" : (L" · " + sr.model_badge));
       sr.inspector.provider = active_provider_;
       sr.inspector.model = active_model_;
@@ -306,10 +306,10 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
     r.step = cur_step;
     r.lane = 0;
     r.timestamp_ms = ev.time_ms;
-    r.role_tag = english_ ? L"System" : L"系统";
+    r.role_tag = trText(tr_, english_, L"系统", L"System");
     r.type = utf::utf8ToWide(ev.type);
     r.summary = utf::utf8ToWide(collapsePreviewUtf8(txt, 92));
-    if (r.summary.empty()) r.summary = english_ ? L"System prompt" : L"系统提示词";
+    if (r.summary.empty()) r.summary = trText(tr_, english_, L"系统提示词", L"System prompt");
     r.inspector.seq = ev.seq;
     r.inspector.turn = cur_turn;
     r.inspector.step = cur_step;
@@ -356,9 +356,9 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
     r.request_num = st.request_num;
     r.lane = 0;
     r.timestamp_ms = ev.time_ms;
-    if (is_compact_ckpt) r.role_tag = english_ ? L"Compacted" : L"压缩摘要";
-    else if (is_ctx) r.role_tag = english_ ? L"Context" : L"上下文";
-    else r.role_tag = english_ ? L"User" : L"用户";
+    if (is_compact_ckpt) r.role_tag = trText(tr_, english_, L"压缩摘要", L"Compacted");
+    else if (is_ctx) r.role_tag = trText(tr_, english_, L"上下文", L"Context");
+    else r.role_tag = trText(tr_, english_, L"用户", L"User");
     r.type = utf::utf8ToWide(ev.type);
     r.summary = utf::utf8ToWide(collapsePreviewUtf8(txt, 96));
     if (r.summary.empty()) r.summary = utf::utf8ToWide(src_kind);
@@ -471,11 +471,11 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
     r.duration_ms = dur;
     r.tokens = out_t;
     r.context_tokens = latest_context_tokens_;
-    r.role_tag = english_ ? L"Assistant" : L"助手";
+    r.role_tag = trText(tr_, english_, L"助手", L"Assistant");
     r.type = L"assistant/message";
     r.model_badge = utf::utf8ToWide(st.model);
     r.summary = utf::utf8ToWide(collapsePreviewUtf8(body_md, 96));
-    if (r.summary.empty()) r.summary = english_ ? L"Tool invocation response" : L"发起工具调用";
+    if (r.summary.empty()) r.summary = trText(tr_, english_, L"发起工具调用", L"Tool invocation response");
     r.inspector = sr.inspector;
     r.inspector.seq = ev.seq;
     r.inspector.timestamp_ms = ev.time_ms;
@@ -521,7 +521,7 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
     r.lane = 2;
     r.call_id = cid;
     r.timestamp_ms = ev.time_ms;
-    r.role_tag = english_ ? L"Tool" : L"工具";
+    r.role_tag = trText(tr_, english_, L"工具", L"Tool");
     r.type = L"tool/call";
     r.summary = utf::utf8ToWide(targs_preview.empty() ? tname : (tname + " " + targs_preview));
     r.inspector.seq = ev.seq;

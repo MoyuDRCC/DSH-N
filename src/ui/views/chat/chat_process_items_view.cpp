@@ -132,7 +132,11 @@ void renderStreamingTailRow(const std::shared_ptr<AppController>& ctrl,
                   // 首步纯思考在流式正文开始后立即切为闭合态文案「已思考」，与落盘后的 ProcessGroup 零跳变衔接
                   std::wstring grp_lbl =
                       reasoning_active
-                          ? ProcessActivityCounts::formatLiveVerb(ProcessActivityCategory::Thinking, ctrl->isEnglish())
+                          ? ProcessActivityCounts::formatLiveVerb(
+                                ProcessActivityCategory::Thinking, ctrl->isEnglish(),
+                                [&ctrl](const wchar_t* zh, const wchar_t* en) {
+                                  return std::wstring(ctrl->tr(zh, en));
+                                })
                           : std::wstring(ctrl->tr(L"已思考", L"Thought"));
                   if (reasoning_active && policy.live_process_detail && !preview_line.empty()) {
                     grp_lbl += L" · " + preview_line;

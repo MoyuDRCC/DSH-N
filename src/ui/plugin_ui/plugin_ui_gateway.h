@@ -37,7 +37,7 @@ public:
   void stop();
 
   // 更新当前宿主主题与语言快照并通知全部在线 SSE 客户端刷新样式
-  void updateUiContext(const DshPalette& pal, bool dark_theme, bool english);
+  void updateUiContext(const DshPalette& pal, bool dark_theme, std::string_view language);
 
   // 生成指定外部插件页面的访问 URL
   std::string pageUrl(std::string_view plugin_id, std::string_view entry_rel) const;
@@ -78,7 +78,7 @@ private:
   mutable std::mutex ctx_mu_;
   DshPalette pal_ = dshPalette(false);
   bool dark_theme_ = false;
-  bool english_ = false;
+  std::string language_ = "zh";
 
   std::mutex sse_mu_;
   std::vector<std::shared_ptr<SseClient>> sse_clients_;

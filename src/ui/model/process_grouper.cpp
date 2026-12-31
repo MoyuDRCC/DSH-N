@@ -8,19 +8,28 @@
 namespace dsh::ui {
 
 // 运行时长向下取整到秒（最少 1 秒），中文无多余空格
-std::wstring formatRunDuration(int64_t ms, bool english) {
+std::wstring formatRunDuration(int64_t ms, bool english, const TrFn& tr) {
   const int64_t total_sec = std::max<int64_t>(1, std::max<int64_t>(1000, ms) / 1000);
   const int64_t hours = total_sec / 3600;
   const int64_t mins = (total_sec % 3600) / 60;
   const int64_t secs = total_sec % 60;
-  if (english) {
-    if (hours > 0) return std::to_wstring(hours) + L"h " + std::to_wstring(mins) + L"m " + std::to_wstring(secs) + L"s";
-    if (mins > 0) return std::to_wstring(mins) + L"m " + std::to_wstring(secs) + L"s";
-    return std::to_wstring(secs) + L"s";
+  const std::wstring hours_s = std::to_wstring(hours);
+  const std::wstring mins_s = std::to_wstring(mins);
+  const std::wstring secs_s = std::to_wstring(secs);
+  // 时长单位与模板对齐内置词典（subagent.duration.*），非中英语种不再回退英文。
+  if (hours > 0) {
+    std::wstring out = trText(tr, english, L"{hours}小时{minutes}分{seconds}秒",
+                              L"{hours}h {minutes}m {seconds}s");
+    out = replaceWideToken(std::move(out), L"{hours}", hours_s);
+    out = replaceWideToken(std::move(out), L"{minutes}", mins_s);
+    return replaceWideToken(std::move(out), L"{seconds}", secs_s);
   }
-  if (hours > 0) return std::to_wstring(hours) + L"小时" + std::to_wstring(mins) + L"分" + std::to_wstring(secs) + L"秒";
-  if (mins > 0) return std::to_wstring(mins) + L"分" + std::to_wstring(secs) + L"秒";
-  return std::to_wstring(secs) + L"秒";
+  if (mins > 0) {
+    std::wstring out = trText(tr, english, L"{minutes}分{seconds}秒", L"{minutes}m {seconds}s");
+    out = replaceWideToken(std::move(out), L"{minutes}", mins_s);
+    return replaceWideToken(std::move(out), L"{seconds}", secs_s);
+  }
+  return replaceWideToken(trText(tr, english, L"{seconds}秒", L"{seconds}s"), L"{seconds}", secs_s);
 }
 
 namespace {
@@ -119,6 +128,7 @@ std::vector<ChatDisplayItem> ProcessGrouper::buildGroupedChatStream(
   const bool final_reply_only = (opts.folded_replies == "final_only") && policy.fold_completed_turns;
   const bool collapse_on_next_input = (opts.step_collapse_timing == "next_input");
   const bool en = opts.english;
+  const TrFn& tr = opts.tr;
 
   // 预处理：将早于轮首 User/TurnTrigger 到达的预备上下文节点重排至轮首锚点之后
   {
@@ -270,7 +280,7 @@ std::vector<ChatDisplayItem> ProcessGrouper::buildGroupedChatStream(
     grp.collapsed = grouped;
 
     const uint8_t closed_icon = static_cast<uint8_t>(grp_counts.primaryCategory());
-    std::wstring closed_title = grp_counts.formatSummary(en);
+    std::wstring closed_title = grp_counts.formatSummary(en, tr);
     if (live_open_group) {
       const ProcessActivityCategory active_cat =
           grp_has_running_tool ? grp_live_cat : ProcessActivityCategory::Thinking;
@@ -279,9 +289,9 @@ std::vector<ChatDisplayItem> ProcessGrouper::buildGroupedChatStream(
       grp.group_closed_title = std::move(closed_title);
       // 组内已有非上下文工作且暂无运行中工具时显示「{摘要}，正在思考下一步」
       if (grp_has_running_tool) {
-        grp.title = ProcessActivityCounts::formatLiveVerb(active_cat, en);
+        grp.title = ProcessActivityCounts::formatLiveVerb(active_cat, en, tr);
       } else {
-        grp.title = grp_counts.formatThinkingNext(en);
+        grp.title = grp_counts.formatThinkingNext(en, tr);
       }
       // 仅由运行中工具填充实时副标题；思考态留空由视图层实时读取 streamingReasoning（避免历史 Step 1 静态思考冻结）
       if (policy.live_process_detail && grp_has_running_tool) {
@@ -328,14 +338,14 @@ std::vector<ChatDisplayItem> ProcessGrouper::buildGroupedChatStream(
       tp.is_error = facts.failed;
 
       if (facts.aborted) {
-        tp.title = en ? L"Stopped" : L"已停止";
+        tp.title = trText(tr, en, L"已停止", L"Stopped");
       } else if (facts.failed) {
-        tp.title = en ? L"Failed" : L"处理失败";
+        tp.title = trText(tr, en, L"处理失败", L"Failed");
       } else if (has_duration) {
-        tp.title = en ? (L"Completed in " + formatRunDuration(dur_ms, true))
-                      : (L"已完成，用时 " + formatRunDuration(dur_ms, false));
+        tp.title = trText(tr, en, L"已完成，用时 ", L"Completed in ") +
+                   formatRunDuration(dur_ms, en, tr);
       } else {
-        tp.title = en ? L"Completed" : L"已完成";
+        tp.title = trText(tr, en, L"已完成", L"Completed");
       }
       out.push_back(std::move(tp));
     }

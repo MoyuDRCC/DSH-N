@@ -183,10 +183,9 @@ Result<nlohmann::json> PluginModalHost::showQuickPick(std::string_view owner_plu
   auto m = std::make_shared<ActiveModal>();
   m->kind = ModalKind::QuickPick;
   m->owner_plugin_id = std::string(owner_plugin_id);
-  const bool en = cb_.is_english ? cb_.is_english() : false;
-  m->title = strW(spec, "title", en ? L"Select" : L"选择");
+  m->title = strW(spec, "title", I18nCatalog::shared().translate(L"选择", L"Select"));
   m->subtitle = strW(spec, "subtitle");
-  m->search_placeholder = strW(spec, "placeholder", en ? L"Search…" : L"搜索选项…");
+  m->search_placeholder = strW(spec, "placeholder", I18nCatalog::shared().translate(L"搜索选项…", L"Search…"));
   m->create_action_id = strU8(spec, "createActionId");
   m->create_action_label = strW(spec, "createActionLabel");
   m->secondary_action_id = strU8(spec, "secondaryActionId");
@@ -216,11 +215,10 @@ Result<nlohmann::json> PluginModalHost::showFormModal(std::string_view owner_plu
   auto m = std::make_shared<ActiveModal>();
   m->kind = ModalKind::FormModal;
   m->owner_plugin_id = std::string(owner_plugin_id);
-  const bool en = cb_.is_english ? cb_.is_english() : false;
-  m->title = strW(spec, "title", en ? L"Edit" : L"编辑");
+  m->title = strW(spec, "title", I18nCatalog::shared().translate(L"编辑", L"Edit"));
   m->subtitle = strW(spec, "subtitle");
-  m->confirm_label = strW(spec, "confirmLabel", en ? L"Save" : L"保存");
-  m->cancel_label = strW(spec, "cancelLabel", en ? L"Cancel" : L"取消");
+  m->confirm_label = strW(spec, "confirmLabel", I18nCatalog::shared().translate(L"保存", L"Save"));
+  m->cancel_label = strW(spec, "cancelLabel", I18nCatalog::shared().translate(L"取消", L"Cancel"));
   m->danger = spec.value("danger", false);
 
   if (spec.contains("fields") && spec["fields"].is_array()) {
@@ -271,11 +269,10 @@ Result<nlohmann::json> PluginModalHost::showConfirm(std::string_view owner_plugi
   auto m = std::make_shared<ActiveModal>();
   m->kind = ModalKind::Confirm;
   m->owner_plugin_id = std::string(owner_plugin_id);
-  const bool en = cb_.is_english ? cb_.is_english() : false;
-  m->title = strW(spec, "title", en ? L"Confirm" : L"确认操作");
+  m->title = strW(spec, "title", I18nCatalog::shared().translate(L"确认操作", L"Confirm"));
   m->subtitle = strW(spec, "message", strW(spec, "detail"));
-  m->confirm_label = strW(spec, "confirmLabel", en ? L"Confirm" : L"确认");
-  m->cancel_label = strW(spec, "cancelLabel", en ? L"Cancel" : L"取消");
+  m->confirm_label = strW(spec, "confirmLabel", I18nCatalog::shared().translate(L"确认", L"Confirm"));
+  m->cancel_label = strW(spec, "cancelLabel", I18nCatalog::shared().translate(L"取消", L"Cancel"));
   m->danger = spec.value("danger", false);
   return runModalSync(std::move(m), stop);
 }
@@ -318,7 +315,6 @@ void PluginModalHost::render(const std::shared_ptr<AppController>& ctrl, const D
     cur = active_;
     ov = web_overlay_;
   }
-  const bool en = ctrl ? ctrl->isEnglish() : false;
 
   // 1) 渲染插件独立 WebView 浮窗
   if (ov.has_value()) {
@@ -379,7 +375,7 @@ void PluginModalHost::render(const std::shared_ptr<AppController>& ctrl, const D
   const bool open = (cur != nullptr);
   const uint64_t cur_seq = cur ? cur->seq : 0u;
 
-  auto submitForm = [this, cur, cur_seq, en, form_texts, form_strs, form_bools, form_err]() mutable {
+  auto submitForm = [this, cur, cur_seq, form_texts, form_strs, form_bools, form_err]() mutable {
     if (!cur) return;
     nlohmann::json values = nlohmann::json::object();
     const auto& ts = form_texts.peek();
@@ -391,16 +387,16 @@ void PluginModalHost::render(const std::shared_ptr<AppController>& ctrl, const D
         std::wstring v = (i < ts.size()) ? ts[i] : std::wstring{};
         if (f.trim) v = trimWide(std::move(v));
         if (f.required && v.empty()) {
-          form_err.set(en ? (L"Please enter " + f.label) : (L"请输入" + f.label));
+          form_err.set(std::wstring(I18nCatalog::shared().translate(L"请输入", L"Please enter ")) + f.label);
           return;
         }
         if (v.size() > f.max_length) {
-          form_err.set(en ? L"Input exceeds maximum length" : L"输入内容超出最大长度限制");
+          form_err.set(std::wstring(I18nCatalog::shared().translate(L"输入内容超出最大长度限制", L"Input exceeds maximum length")));
           return;
         }
         for (const auto& fv : f.forbidden_values) {
           if (v == fv) {
-            form_err.set(en ? L"Name already exists" : L"该名称已存在，请更换其他名称");
+            form_err.set(std::wstring(I18nCatalog::shared().translate(L"该名称已存在，请更换其他名称", L"Name already exists")));
             return;
           }
         }
@@ -519,7 +515,7 @@ void PluginModalHost::render(const std::shared_ptr<AppController>& ctrl, const D
                   el::ui::Box(el::Mod().fillMaxWidth().padding(10.f, 16.f), [&]() {
                     el::FontSpec ef = el::Tok::font(el::Tk::kFontBase);
                     ef.size = 13.f;
-                    el::ui::TextProps ep{en ? L"No matching items" : L"无匹配选项", el::Tk::kFontBase,
+                    el::ui::TextProps ep{I18nCatalog::shared().translate(L"无匹配选项", L"No matching items"), el::Tk::kFontBase,
                                          el::Tk::kColorTextPlaceholder};
                     ep.fontSpec = &ef;
                     el::ui::Text(ep);
@@ -659,7 +655,7 @@ void PluginModalHost::render(const std::shared_ptr<AppController>& ctrl, const D
                         [&]() {
                           el::FontSpec af = el::Tok::font(el::Tk::kFontBase);
                           af.size = 11.5f;
-                          el::ui::TextProps ap{en ? L"Auto" : L"自动", el::Tk::kFontBase,
+                          el::ui::TextProps ap{I18nCatalog::shared().translate(L"自动", L"Auto"), el::Tk::kFontBase,
                                                is_auto ? el::Tk::kColorPrimary : el::Tk::kColorTextSecondary};
                           ap.fontSpec = &af;
                           el::ui::Text(ap);

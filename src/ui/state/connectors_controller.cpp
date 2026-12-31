@@ -7,6 +7,7 @@
 #include "plugin/builtins/official_connectors_catalog.h"
 #include "plugin/services/action_cards_service.h"
 #include "ui/state/app_controller.h"
+#include "ui/widgets/localized_text.h"
 
 #include <chrono>
 #include <utility>
@@ -27,14 +28,13 @@ std::string resolveConnectorId(const std::shared_ptr<AppController>& ctrl, std::
 }
 
 std::wstring connectorDisplayName(const std::shared_ptr<AppController>& ctrl, std::string_view id) {
-  const bool en = ctrl->isEnglish();
   if (auto info = ctrl->pluginManager().getPluginInfo(id)) {
     std::wstring n = translateUtf8Pair(info->manifest.name_zh, info->manifest.name_en);
     if (!n.empty()) return n;
   }
   if (const auto* spec = plugin::findOfficialConnectorById(id)) {
-    const std::string& n = en ? spec->title_en : spec->title_zh;
-    if (!n.empty()) return utf::utf8ToWide(n);
+    std::wstring n = translateUtf8Pair(spec->title_zh, spec->title_en);
+    if (!n.empty()) return n;
   }
   return utf::utf8ToWide(id);
 }
@@ -222,7 +222,6 @@ void ConnectorsController::bindServices() {
     }
   };
   if (auto acct = service<plugin::ConnectorAccountService>()) {
-    acct->setEnglish(ctrl->isEnglish());
     // 账号进入 Connected / Unavailable 时在控制器层主动收敛激活引导目标，不依赖插件页挂载副作用
     acct->setUiNotify([weak_self]() {
       if (auto s = weak_self.lock()) {
@@ -240,10 +239,10 @@ void ConnectorsController::bindServices() {
         });
       }
     });
-    acct->setToastCallback([weak_self](bool success, std::string text) {
+    acct->setToastCallback([weak_self](bool success, plugin::LocalizedText text) {
       if (auto s = weak_self.lock()) {
         s->postUiSafe([success, text = std::move(text)](const auto&, const std::shared_ptr<AppController>& a) {
-          showConnectorToast(a, utf::utf8ToWide(text), success ? ToastTone::Success : ToastTone::Warning);
+          showConnectorToast(a, resolveLocalizedText(text), success ? ToastTone::Success : ToastTone::Warning);
         });
       }
     });
@@ -261,7 +260,7 @@ void ConnectorsController::bindServices() {
 }
 
 void ConnectorsController::syncLanguage(bool english) {
-  if (auto acct = service<plugin::ConnectorAccountService>()) acct->setEnglish(english);
+  (void)english;
 }
 
 void ConnectorsController::shutdown() {
@@ -513,8 +512,10 @@ void ConnectorsController::setOfficialConnectorEnabledAsync(std::string connecto
         } else {
           s->last_switch_failed_id_ = id;
           const std::wstring name_w = connectorDisplayName(a, id);
-          showConnectorToast(a, a->isEnglish() ? (L"Could not update " + name_w + L": " + utf::utf8ToWide(res.error().message))
-                                               : (L"切换 " + name_w + L" 失败：" + utf::utf8ToWide(res.error().message)),
+          showConnectorToast(a, trFormat(L"切换 {name} 失败：{message}",
+                                         L"Could not update {name}: {message}",
+                                         {{L"name", name_w},
+                                          {L"message", utf::utf8ToWide(res.error().message)}}),
                              ToastTone::Warning);
         }
         if (cb) cb(res.ok());
@@ -536,10 +537,13 @@ void ConnectorsController::uninstallOfficialConnectorAsync(std::string connector
         if (res) {
           if (s->activation_target_plugin_id_ == id) s->clearActivationPrompt();
           s->persistPluginStatesUi(a);
-          showConnectorToast(a, a->isEnglish() ? (L"Uninstalled " + name_w) : (L"已卸载 " + name_w), ToastTone::Success);
+          showConnectorToast(a, trFormat(L"已卸载 {name}", L"Uninstalled {name}", {{L"name", name_w}}),
+                             ToastTone::Success);
         } else {
-          showConnectorToast(a, a->isEnglish() ? (L"Failed to uninstall " + name_w + L": " + utf::utf8ToWide(res.error().message))
-                                               : (L"卸载 " + name_w + L" 失败：" + utf::utf8ToWide(res.error().message)),
+          showConnectorToast(a, trFormat(L"卸载 {name} 失败：{message}",
+                                         L"Failed to uninstall {name}: {message}",
+                                         {{L"name", name_w},
+                                          {L"message", utf::utf8ToWide(res.error().message)}}),
                              ToastTone::Warning);
         }
         if (cb) cb(res.ok());

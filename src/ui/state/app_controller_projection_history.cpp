@@ -261,7 +261,7 @@ void AppController::loadEarlierTurnRangeAsync(int page_turns,
                                         : computeEarlierPageRange(*idx, to_turn, page_turns).from_turn;
     }
     auto opts = makeOptsFromPrefs(prefs, sid, ws_utf8, self->tools_.get(), false, false, from_turn > 1, 0,
-                                  origin_copy, hdr_preset_copy);
+                                  origin_copy, hdr_preset_copy, self->projectionTr());
     opts.forced_max_human_turn = max_human;
     opts.preset_feedback_by_msg_id = &feedback_copy;
     opts.preset_compaction_shadows = &compactions_copy;

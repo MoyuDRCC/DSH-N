@@ -767,7 +767,7 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
                           el::ui::Key(sidebarKeyHash("pnav:", pnav.page_id), [&]() {
                             renderSidebarNavRow(
                                 ctrl, pal, pnav.icon,
-                                ctrl->isEnglish() ? std::wstring_view(pnav.title_en) : std::wstring_view(pnav.title_zh),
+                                ctrl->tr(pnav.title_zh.c_str(), pnav.title_en.c_str()),
                                 active,
                                 [ctrl, pid = pnav.page_id]() { ctrl->navigateMainPage(MainPage::PluginPage, pid); },
                                 pin_key, pnav.icon_svg);
@@ -798,7 +798,7 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
                           const bool pnav_active = (ctrl->activePage() == MainPage::PluginPage &&
                                                     ctrl->activePluginPageId() == pnav.page_id);
                           const std::wstring wkey = L"unpinned_plugin:" + utf::utf8ToWide(pnav.page_id);
-                          more_items.push_back({wkey, ctrl->isEnglish() ? pnav.title_en : pnav.title_zh});
+                          more_items.push_back({wkey, std::wstring(ctrl->tr(pnav.title_zh.c_str(), pnav.title_en.c_str()))});
                           (*more_meta)[wkey] = {pnav.icon, pin_key, pnav.icon_svg, pnav_active};
                           has_unpinned_section = true;
                         }
@@ -820,7 +820,7 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
 
                         for (const auto& dtab : ctrl->uiPluginHost().activeDockTabs()) {
                           const std::wstring dk = L"dock:" + dtab.kind;
-                          more_items.push_back({dk, ctrl->isEnglish() ? dtab.title_en : dtab.title_zh});
+                          more_items.push_back({dk, std::wstring(ctrl->tr(dtab.title_zh.c_str(), dtab.title_en.c_str()))});
                           (*more_meta)[dk] = {DshIcon::AppsAdd, {}, {}, false};
                         }
 

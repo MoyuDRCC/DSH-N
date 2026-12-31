@@ -11,6 +11,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace dsh::ui {
@@ -210,10 +211,50 @@ inline std::wstring pluginWorkspaceSearchFold(std::wstring_view text) {
   return out;
 }
 
-// 多词查询要求每个词都命中展示名、任一声明语言标题或包名；中文按子串命中
-inline bool pluginWorkspaceEntryMatches(const PluginWorkspaceEntry& entry, std::wstring_view query) {
+inline bool pluginWorkspaceTokenChar(wchar_t ch) { return std::iswalnum(ch) != 0; }
+
+// 无空格文字（中日韩）每个字符都视为词首；其余文字按分隔符之后起词首
+inline bool pluginWorkspaceUnspacedChar(wchar_t ch) {
+  const uint32_t cp = static_cast<uint32_t>(ch);
+  return (cp >= 0x3040u && cp <= 0x30FFu) || (cp >= 0x3400u && cp <= 0x4DBFu) ||
+         (cp >= 0x4E00u && cp <= 0x9FFFu) || (cp >= 0xAC00u && cp <= 0xD7AFu);
+}
+
+inline bool pluginWorkspaceWordStart(std::wstring_view text, size_t i) {
+  if (i == 0) return true;
+  if (pluginWorkspaceUnspacedChar(text[i])) return true;
+  return !pluginWorkspaceTokenChar(text[i - 1]) && pluginWorkspaceTokenChar(text[i]);
+}
+
+// 单个关键词对折叠文本的评分：前缀 4、连续子串 3、词首起跳子序列 2+紧凑度；未命中返回 -1
+inline double pluginWorkspaceKeyScore(std::wstring_view key, std::wstring_view term) {
+  if (key.empty() || term.empty()) return -1.0;
+  const size_t at = key.find(term);
+  if (at == 0) return 4.0;
+  if (at != std::wstring::npos) return 3.0;
+  // 仅从词首起跳做贪心子序列匹配，使 mp 能命中 My Plugin 这类词首缩写；分数不超过 3，低于连续子串
+  double best = -1.0;
+  for (size_t start = 0; start < key.size(); ++start) {
+    if (key[start] != term.front() || !pluginWorkspaceWordStart(key, start)) continue;
+    size_t pos = start + 1;
+    bool ok = true;
+    for (size_t t = 1; t < term.size(); ++t) {
+      while (pos < key.size() && key[pos] != term[t]) ++pos;
+      if (pos >= key.size()) { ok = false; break; }
+      ++pos;
+    }
+    if (!ok) continue;
+    const double compact = static_cast<double>(term.size()) / static_cast<double>(pos - start);
+    best = std::max(best, 2.0 + std::min(0.99, compact));
+  }
+  return best;
+}
+
+// 条目整句评分：每个词都须命中展示名、任一声明语言标题或包名，命中分数求和；空查询恒命中
+inline double pluginWorkspaceEntryScore(const PluginWorkspaceEntry& entry, std::wstring_view query) {
   const std::wstring needle = pluginWorkspaceSearchFold(query);
-  if (needle.empty()) return true;
+  if (needle.empty()) return 0.0;
+  double total = 0.0;
   size_t pos = 0;
   while (pos < needle.size()) {
     while (pos < needle.size() && needle[pos] == L' ') ++pos;
@@ -221,19 +262,19 @@ inline bool pluginWorkspaceEntryMatches(const PluginWorkspaceEntry& entry, std::
     size_t end = pos;
     while (end < needle.size() && needle[end] != L' ') ++end;
     const std::wstring_view token(needle.data() + pos, end - pos);
-    bool hit = pluginWorkspaceSearchFold(entry.label).find(token) != std::wstring::npos;
-    if (!hit) {
-      for (const auto& title : entry.search_titles) {
-        if (pluginWorkspaceSearchFold(title).find(token) != std::wstring::npos) {
-          hit = true;
-          break;
-        }
-      }
+    double best = pluginWorkspaceKeyScore(pluginWorkspaceSearchFold(entry.label), token);
+    for (const auto& title : entry.search_titles) {
+      best = std::max(best, pluginWorkspaceKeyScore(pluginWorkspaceSearchFold(title), token));
     }
-    if (!hit) return false;
+    if (best < 0.0) return -1.0;
+    total += best;
     pos = end;
   }
-  return true;
+  return total;
+}
+
+inline bool pluginWorkspaceEntryMatches(const PluginWorkspaceEntry& entry, std::wstring_view query) {
+  return pluginWorkspaceEntryScore(entry, query) >= 0.0;
 }
 
 inline std::vector<PluginWorkspaceGroup> filterPluginWorkspaceGroups(const std::vector<PluginWorkspaceGroup>& groups,
@@ -245,9 +286,14 @@ inline std::vector<PluginWorkspaceGroup> filterPluginWorkspaceGroups(const std::
     PluginWorkspaceGroup filtered = group;
     filtered.entries.clear();
     filtered.has_more = false;
-    for (const auto& entry : group.entries) {
-      if (pluginWorkspaceEntryMatches(entry, query)) filtered.entries.push_back(entry);
+    // 命中条目按累计得分降序排列；同分保持 Host 清单顺序
+    std::vector<std::pair<double, size_t>> ranked;
+    for (size_t i = 0; i < group.entries.size(); ++i) {
+      const double score = pluginWorkspaceEntryScore(group.entries[i], query);
+      if (score >= 0.0) ranked.emplace_back(score, i);
     }
+    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& item : ranked) filtered.entries.push_back(group.entries[item.second]);
     if (!filtered.entries.empty()) out.push_back(std::move(filtered));
   }
   return out;

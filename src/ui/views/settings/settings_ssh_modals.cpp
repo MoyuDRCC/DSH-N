@@ -9,11 +9,20 @@
 #include <cstdlib>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace dsh::ui {
 
 namespace {
+
+std::wstring trWithValue(const std::shared_ptr<AppController>& ctrl, const wchar_t* zh, const wchar_t* en,
+                          std::wstring_view token, std::wstring_view value) {
+  std::wstring out(ctrl->tr(zh, en));
+  const size_t pos = out.find(token);
+  if (pos != std::wstring::npos) out.replace(pos, token.size(), value);
+  return out;
+}
 
 bool parsePortStrict(const std::wstring& raw, uint16_t& out_port, bool allow_zero) {
   std::string s = utf::wideToUtf8(raw);
@@ -671,7 +680,7 @@ void renderSshDeleteConfirmDialog(const std::shared_ptr<AppController>& ctrl,
 
   const std::wstring id_w = utf::utf8ToWide(host_id);
   const std::wstring title_w =
-      ctrl->isEnglish() ? (L"Delete host " + id_w + L"?") : (L"删除主机 " + id_w + L"？");
+      trWithValue(ctrl, L"删除主机 {id}？", L"Delete host {id}?", L"{id}", id_w);
   el::ui::DialogProps dp;
   dp.title = title_w;
   dp.width = 440.f;
@@ -683,11 +692,11 @@ void renderSshDeleteConfirmDialog(const std::shared_ptr<AppController>& ctrl,
       dp,
       [&]() {
         if (!open) return;
-        const std::wstring desc = ctrl->isEnglish()
-                                      ? (L"Deleting " + id_w +
-                                         L" removes its profile, closes active connections/forwards, and deletes stored credentials.")
-                                      : (L"删除 " + id_w +
-                                         L" 将移除该主机配置、断开活跃连接与端口转发，并同步清除已保存的加密凭据。");
+        const std::wstring desc = trWithValue(
+            ctrl,
+            L"删除 {id} 将移除该主机配置、断开活跃连接与端口转发，并同步清除已保存的加密凭据。",
+            L"Deleting {id} removes its profile, closes active connections/forwards, and deletes stored credentials.",
+            L"{id}", id_w);
         el::ui::TextProps tp{desc, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
         el::ui::Text(tp, el::Mod().fillMaxWidth());
       },

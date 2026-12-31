@@ -31,6 +31,13 @@ struct PluginWorkspaceNavCallbacks {
   std::function<void(const std::string&)> on_toggle_group;
 };
 
+// 窄屏列表与详情往返时的焦点锚点：当前选中条目、列表首条目、详情返回按钮
+struct PluginWorkspaceFocusRefs {
+  el::NodeRef selected_entry{};
+  el::NodeRef first_entry{};
+  el::NodeRef back_button{};
+};
+
 inline uint64_t pluginWorkspaceHash(std::string_view s) noexcept {
   uint64_t h = 14695981039346656037ULL;
   for (unsigned char c : s) {
@@ -80,12 +87,7 @@ inline PluginWorkspaceEntry makePluginWorkspaceEntry(const plugin::PluginRuntime
   };
   add_title(p.manifest.name_zh);
   add_title(p.manifest.name_en);
-  add_title(utf::wideToUtf8(translateUtf8Pair(p.manifest.name_zh, p.manifest.name_en)));
-  add_title(p.manifest.id);
   add_title(p.manifest.package_name);
-  add_title(p.manifest.desc_zh);
-  add_title(p.manifest.desc_en);
-  add_title(utf::wideToUtf8(translateUtf8Pair(p.manifest.desc_zh, p.manifest.desc_en)));
   return entry;
 }
 
@@ -126,11 +128,7 @@ inline std::vector<PluginWorkspaceGroup> buildPluginWorkspaceGroups(
   std::stable_sort(pinned_exps.begin(), pinned_exps.end(), [](const auto* a, const auto* b) {
     return pluginOptionalPluginRank(a->manifest.id) < pluginOptionalPluginRank(b->manifest.id);
   });
-  std::stable_sort(bundles.begin(), bundles.end(), [en](const auto* a, const auto* b) {
-    const std::wstring na = pluginWorkspaceSearchFold(pluginWorkspaceLocalizedLabel(*a, en));
-    const std::wstring nb = pluginWorkspaceSearchFold(pluginWorkspaceLocalizedLabel(*b, en));
-    return (na != nb) ? (na < nb) : (a->manifest.id < b->manifest.id);
-  });
+  // 已安装包保持 Host 清单顺序，不再按名称重排
 
   if (!bundles.empty()) {
     PluginWorkspaceGroup g;
@@ -173,29 +171,38 @@ inline std::string pluginWorkspaceEntryArtworkId(const PluginWorkspaceEntry& ent
   return pluginWorkspaceKeyTarget(entry.key, kPluginWorkspaceSelectionPackagePrefix);
 }
 
-inline void renderPluginWorkspaceEntryRow(const PluginWorkspaceEntry& entry,
-                                          std::string_view selected_key,
-                                          const DshPalette& pal,
-                                          const PluginWorkspaceNavCallbacks& callbacks) {
+inline el::NodeRef renderPluginWorkspaceEntryRow(const PluginWorkspaceEntry& entry,
+                                                 std::string_view selected_key,
+                                                 const DshPalette& pal,
+                                                 const PluginWorkspaceNavCallbacks& callbacks) {
   const bool selected = (entry.key == selected_key);
   const el::TokenId fg = entry.enabled ? el::Tk::kColorTextPrimary : el::Tk::kColorTextPlaceholder;
+  el::NodeRef row_ref{};
   el::ui::Key(pluginWorkspaceHash("workspace_entry:" + entry.key), [&]() {
-    renderHoverSurface(
-        el::LayoutKind::Row,
-        el::Mod().fillMaxWidth().fixedHeight(kPluginWorkspaceRowHeight).padding(6.f, 5.f).gapSize(6.f)
-            .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand).clipContent(),
-        selected ? pal.bg_hover : el::Color(0u), pal.bg_hover, 8.f, el::Color(0u), 0.f,
-        el::ui::makeActivatableHandler([callbacks, entry]() {
-          if (callbacks.on_select) callbacks.on_select(entry);
-        }),
-        [&]() {
-          const std::string art_id = pluginWorkspaceEntryArtworkId(entry);
-          const std::string icon_name = entry.kind == PluginWorkspaceEntryKind::CustomServer ? std::string{} : entry.icon;
-          renderPluginArtworkTile(art_id, icon_name, pal, kPluginWorkspaceRowIconBox, 18.f, 8.f);
-          renderPluginWorkspaceText(entry.label, 13.f, 400, fg, el::Mod().growWeight(1.f), true);
-        },
-        pal.bg_active, true);
+    // 外层锚点容器不参与命中，仅用于把焦点恢复到该条目
+    el::EmitSpec wrap;
+    wrap.kind = el::ComponentKind::Box;
+    wrap.layout = el::LayoutKind::Stack;
+    wrap.hitTestable = false;
+    row_ref = el::Emit(wrap, el::Mod().fillMaxWidth(), [&]() {
+      renderHoverSurface(
+          el::LayoutKind::Row,
+          el::Mod().fillMaxWidth().fixedHeight(kPluginWorkspaceRowHeight).padding(6.f, 5.f).gapSize(6.f)
+              .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand).clipContent(),
+          selected ? pal.bg_hover : el::Color(0u), pal.bg_hover, 8.f, el::Color(0u), 0.f,
+          el::ui::makeActivatableHandler([callbacks, entry]() {
+            if (callbacks.on_select) callbacks.on_select(entry);
+          }),
+          [&]() {
+            const std::string art_id = pluginWorkspaceEntryArtworkId(entry);
+            const std::string icon_name = entry.kind == PluginWorkspaceEntryKind::CustomServer ? std::string{} : entry.icon;
+            renderPluginArtworkTile(art_id, icon_name, pal, kPluginWorkspaceRowIconBox, 18.f, 8.f);
+            renderPluginWorkspaceText(entry.label, 13.f, 400, fg, el::Mod().growWeight(1.f), true);
+          },
+          pal.bg_active, true);
+    });
   });
+  return row_ref;
 }
 
 inline void renderPluginWorkspaceActionIcon(DshIcon icon, std::wstring_view tooltip,
@@ -217,9 +224,18 @@ inline void renderPluginWorkspaceSidebar(const std::shared_ptr<AppController>& c
                                          std::string_view selected_key,
                                          const DshPalette& pal,
                                          std::function<void(std::wstring)> on_search_change,
-                                         const PluginWorkspaceNavCallbacks& callbacks) {
+                                         const PluginWorkspaceNavCallbacks& callbacks,
+                                         bool compact,
+                                         PluginWorkspaceFocusRefs* focus_refs) {
   const std::vector<PluginWorkspaceGroup> filtered = filterPluginWorkspaceGroups(groups, query);
-  el::ui::Column(el::Mod().fixedWidth(ctrl->pluginWorkspaceSidebarWidth()).fillMaxHeight(), [&]() {
+  // 宽度由外层容器决定；窄屏单栏时左右各留 20px 页面边距
+  if (focus_refs) {
+    focus_refs->selected_entry = {};
+    focus_refs->first_entry = {};
+  }
+  el::Modifier root_mod = el::Mod().fillMaxWidth().fillMaxHeight();
+  if (compact) root_mod.padding(20.f, 0.f, 20.f, 0.f);
+  el::ui::Column(std::move(root_mod), [&]() {
     // 搜索框固定在左栏顶部，不随导航分组滚动
     el::ui::Column(el::Mod().fillMaxWidth().padding(14.f, 14.f, 14.f, 10.f), [&]() {
       el::ui::Row(el::Mod().fillMaxWidth().fixedHeight(kPluginWorkspaceSearchHeight)
@@ -282,7 +298,11 @@ inline void renderPluginWorkspaceSidebar(const std::shared_ptr<AppController>& c
               const bool expanded = !searching && callbacks.is_group_expanded && callbacks.is_group_expanded(group.id);
               const auto visible_entries = pluginWorkspaceVisibleGroupEntries(group, expanded, searching, selected_key);
               for (const auto& entry : visible_entries) {
-                renderPluginWorkspaceEntryRow(entry, selected_key, pal, callbacks);
+                const el::NodeRef row_ref = renderPluginWorkspaceEntryRow(entry, selected_key, pal, callbacks);
+                if (focus_refs) {
+                  if (!focus_refs->first_entry.valid()) focus_refs->first_entry = row_ref;
+                  if (entry.key == selected_key) focus_refs->selected_entry = row_ref;
+                }
               }
               if (pluginWorkspaceGroupToggleVisible(group, searching)) {
                 el::ui::Key(pluginWorkspaceHash("workspace_fold:" + group.id), [&]() {

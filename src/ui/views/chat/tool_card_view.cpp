@@ -694,9 +694,13 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
                           renderStatusPillBadge(ctrl->tr(L"后台", L"BG"), pal.accent, pal);
                         }
                         if (has_nonzero_exit) {
-                          renderExitCodeBadge(item.exit_code, pal, ctrl->isEnglish());
+                          renderExitCodeBadge(item.exit_code, pal, ctrl->isEnglish(),
+                                              [&ctrl](const wchar_t* zh, const wchar_t* en) {
+                                                return std::wstring(ctrl->tr(zh, en));
+                                              });
                         } else if (!item.exit_signal.empty()) {
-                          renderStatusPillBadge(L"signal " + item.exit_signal, pal.danger, pal);
+                          renderStatusPillBadge(std::wstring(ctrl->tr(L"信号 ", L"signal ")) + item.exit_signal,
+                                                pal.danger, pal);
                         } else if (item.null_exit_code) {
                           renderStatusPillBadge(ctrl->tr(L"无退出码", L"no exit code"), pal.warning, pal);
                         }
@@ -785,7 +789,10 @@ void renderProgramCallItem(const std::shared_ptr<AppController>& ctrl,
   if (sub_count == 0) {
     header_title = !description.empty() ? description : std::wstring(ctrl->tr(L"工具调用", L"Tool call"));
   } else if (shared_act.has_value()) {
-    header_title = std::wstring(localizeSubCallActivity(*shared_act, ctrl->isEnglish()));
+    header_title = localizeSubCallActivity(*shared_act, ctrl->isEnglish(),
+                                           [&ctrl](const wchar_t* zh, const wchar_t* en) {
+                                             return std::wstring(ctrl->tr(zh, en));
+                                           });
   } else {
     header_title = std::wstring(ctrl->tr(L"工具调用", L"Tool call"));
   }

@@ -47,7 +47,8 @@ void ensureBrowserPersistentCallbacks(AppController& ctrl, BrowserTabState& b) {
         if (auto live = weak_ctrl.lock()) {
           if (auto* mb = live->dockState().findBrowser(cid)) {
             const std::wstring fallback =
-                (live->isEnglish() ? L"Navigation failed (" : L"页面加载失败 (") + std::to_wstring(code) + L")";
+                std::wstring(I18nCatalog::shared().translate(L"页面加载失败 (", L"Navigation failed (")) +
+                std::to_wstring(code) + L")";
             mb->load_error = msg.empty() ? fallback : msg;
             mb->loading = false;
             el::requestCompose();

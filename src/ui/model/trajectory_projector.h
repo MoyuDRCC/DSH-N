@@ -2,6 +2,7 @@
 
 #include "compat/session_types.h"
 #include "ui/model/trajectory_models.h"
+#include "ui/model/model_i18n.h"
 
 #include <cstdint>
 #include <map>
@@ -16,7 +17,7 @@ namespace dsh::ui {
 // 三级轨迹与检查器台账投影器（TurnGroup -> StepGroup (#Req) -> Cell -> SubCell）
 class TrajectoryProjector {
 public:
-  TrajectoryProjector(std::string workspace_utf8, bool english);
+  TrajectoryProjector(std::string workspace_utf8, bool english, TrFn tr = {});
 
   void feed(const compat::SessionEvent& ev, int cur_turn, int cur_step);
 
@@ -82,6 +83,7 @@ private:
 
   std::string workspace_utf8_;
   bool english_ = false;
+  TrFn tr_;
   int next_request_num_ = 1;
   int64_t min_time_ms_ = INT64_MAX;
   int64_t max_time_ms_ = 0;

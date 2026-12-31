@@ -5,6 +5,7 @@
 #include "plugin/services/external_plugin_service.h"
 #include "ui/plugin_ui/plugin_ui_gateway.h"
 #include "ui/theme/dsh_icons.h"
+#include "ui/theme/i18n_catalog.h"
 #include "ui/widgets/view_common.h"
 
 #include <cctype>
@@ -74,12 +75,15 @@ std::string surfaceEntryKey(std::string_view slot, std::string_view plugin_id, s
   return key;
 }
 
-// 提取设置分区条目的导航标题：优先双语字段，其次通用 label。
-std::string surfaceEntryTitle(const nlohmann::json& item, bool en) {
-  const char* localized[2] = {en ? "titleEn" : "titleZh", en ? "labelEn" : "labelZh"};
-  for (const char* key : localized) {
-    if (std::string v = jsonString(item, key); !v.empty()) return v;
+// 提取设置分区条目的导航标题：优先双语字段（经统一词典解析六语种），其次通用 label。
+std::string surfaceEntryTitle(const nlohmann::json& item, bool /*en*/) {
+  std::string zh = jsonString(item, "titleZh");
+  std::string en = jsonString(item, "titleEn");
+  if (zh.empty() && en.empty()) {
+    zh = jsonString(item, "labelZh");
+    en = jsonString(item, "labelEn");
   }
+  if (!zh.empty() || !en.empty()) return utf::wideToUtf8(translateUtf8Pair(zh, en));
   if (std::string v = jsonString(item, "title"); !v.empty()) return v;
   return jsonString(item, "label");
 }
@@ -123,7 +127,7 @@ bool UiPluginHost::ensureSurfaceHost() {
                         kind == "hoc" ? SlotKind::Hoc : kind == "chain" ? SlotKind::Chain : SlotKind::List;
     broker->declareSlot(name, sk, "(rc4:slot)");
   }
-  broker->setLocale(bridge_.isEnglish() ? "en" : "zh");
+  broker->setLocale(currentUiLanguageCode());
   auto surface = std::make_shared<SlotSurface>(broker);
   surface->setTheme(bridge_.isDarkTheme() ? "dark" : "light");
   surface->setModuleBase(started.value());
@@ -522,7 +526,6 @@ void UiPluginHost::refreshSurfaceSlots() {
 }
 
 void UiPluginHost::renderSurfacePage(const DshPalette& pal) {
-  const bool en = bridge_.isEnglish();
   auto drawHeader = [&](std::wstring_view title, bool with_back, bool with_refresh) {
     el::ui::Row(el::Mod().fillMaxWidth().fixedHeight(40.f).padding(16.f, 0.f).gapSize(8.f)
                     .alignItems(el::Align::Center).background(pal.bg_canvas),
@@ -564,8 +567,8 @@ void UiPluginHost::renderSurfacePage(const DshPalette& pal) {
   };
 
   if (!ensureSurfaceHost()) {
-    drawHeader(en ? L"Slots" : L"插槽", true, false);
-    el::ui::TextProps err{en ? L"Plugin UI gateway unavailable" : L"插件界面网关不可用",
+    drawHeader(I18nCatalog::shared().translate(L"插槽", L"Slots"), true, false);
+    el::ui::TextProps err{I18nCatalog::shared().translate(L"插件界面网关不可用", L"Plugin UI gateway unavailable"),
                           el::Tk::kFontBase, el::Tk::kColorTextSecondary};
     el::ui::Text(err, el::Mod().padding(24.f));
     return;
@@ -578,7 +581,7 @@ void UiPluginHost::renderSurfacePage(const DshPalette& pal) {
   el::ui::Column(
       el::Mod().fillMaxHeight().growWeight(1.f).background(pal.bg_canvas).clipContent(),
       [&]() {
-        drawHeader(en ? L"Slots" : L"插槽", true, true);
+        drawHeader(I18nCatalog::shared().translate(L"插槽", L"Slots"), true, true);
         el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_hairline));
         if (!surface) return;
         // 视图 compose 时绑定当前窗口 UI 投递令牌，后台 broker 变更可安全进入 WebView2。
@@ -597,10 +600,9 @@ void UiPluginHost::renderSurfacePage(const DshPalette& pal) {
 
 // 设置页「插件设置」分区：独立 SlotSurface 视图，只渲染 settings.section 的 React 条目。
 void UiPluginHost::renderSettingsSurfaceSection(const DshPalette& pal, std::function<void()> onBack, std::string_view section_id) {
-  const bool en = bridge_.isEnglish();
   // 只渲染选中的 settings.section 条目（无选中时回退为全部）。
   const std::string view = section_id.empty() ? std::string(kSettingsSectionSlot) : (std::string(kSettingsSectionSlot) + "#" + std::string(section_id));
-  std::wstring heading = en ? L"Plugin settings" : L"插件设置";
+  std::wstring heading = std::wstring(I18nCatalog::shared().translate(L"插件设置", L"Plugin settings"));
   if (!section_id.empty()) {
     for (const auto& nav : settingsSectionEntries()) { if (nav.id == section_id) { heading = nav.title; break; } }
   }

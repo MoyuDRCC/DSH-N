@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -18,15 +19,20 @@ public:
 
   void configure(const std::filesystem::path& dsh_home, std::string_view lang_code);
   const std::string& activeLang() const noexcept { return active_lang_; }
+  std::string activeLangCopy() const;
   bool isChinese() const noexcept { return is_zh_; }
 
   // 现有双语文法入口：根据中英文字面量返回当前语种译文，未命中时回退英文。
   // 返回的 view 指向内部表（或传入字面量），再次 configure() 后失效，调用方不得长期保存。
   std::wstring_view translate(const wchar_t* zh, const wchar_t* en) const;
+  // 锁内复制结果：后台线程/语言切换并发时避免返回的内部视图失效。
+  std::wstring translateCopy(const wchar_t* zh, const wchar_t* en) const;
   // 按内置词典的命名空间与 key 取译文：当前语种 → en → common → key 依次回退。
   std::wstring translateKey(std::string_view ns, std::string_view key) const;
 
 private:
+  // 投影层/后台线程也会通过注入的 tr 读词表，configure 在语言切换时重建词表。
+  mutable std::shared_mutex mu_;
   struct TransparentWHash {
     using is_transparent = void;
     size_t operator()(std::wstring_view sv) const noexcept { return std::hash<std::wstring_view>{}(sv); }
@@ -39,6 +45,7 @@ private:
 
   // 用内置词典为当前非中英语种重建英文/中文源文索引。
   void rebuildBuiltinPhrases();
+  std::wstring_view translateUnlocked(const wchar_t* zh, const wchar_t* en) const;
 
   std::filesystem::path dsh_home_;
   std::string active_lang_ = "zh-CN";

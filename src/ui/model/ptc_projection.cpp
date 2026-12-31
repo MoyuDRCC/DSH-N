@@ -94,7 +94,8 @@ void computeLineDiffCounts(std::string_view old_s, std::string_view new_s, int& 
   added = static_cast<int>(mid_b);
 }
 
-std::wstring formatTimestampLabel(int64_t epoch_ms, bool english) {
+std::wstring formatTimestampLabel(int64_t epoch_ms, bool english, const TrFn& tr) {
+  (void)tr;  // 时间戳仅数字格式，非中英沿用英文日历顺序，不涉及英文文案
   if (epoch_ms <= 0) return {};
   const std::time_t sec = static_cast<std::time_t>(epoch_ms / 1000);
   const std::time_t now_sec = std::time(nullptr);
@@ -595,7 +596,8 @@ void PtcSubCallAggregator::clear() {
 void PtcSubCallAggregator::attachToRunCodeItem(const std::string& call_id,
                                                const std::string& raw_args,
                                                bool english,
-                                               ChatDisplayItem& item) const {
+                                               ChatDisplayItem& item,
+                                               const TrFn& tr) const {
   nlohmann::json parsed = nlohmann::json::object();
   try {
     if (!raw_args.empty()) parsed = nlohmann::json::parse(raw_args);
@@ -604,7 +606,7 @@ void PtcSubCallAggregator::attachToRunCodeItem(const std::string& call_id,
   const std::string code = jsonStrOrEmpty(parsed, "code");
   const std::string desc = jsonStrOrEmpty(parsed, "description");
 
-  item.title = english ? L"Source code" : L"源代码";
+  item.title = trText(tr, english, L"源代码", L"Source code");
   item.tool_variant = ToolVariant::Code;
   if (!code.empty()) {
     item.tool_args_utf8 = utf::capUtf8Prefix(code, 32768);

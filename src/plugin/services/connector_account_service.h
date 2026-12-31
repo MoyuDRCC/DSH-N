@@ -12,19 +12,29 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace dsh::plugin {
 
-// 中英双语本地化文本（切换应用语言时即时重渲染，无需重新注册账号）
+// 中英源文对 + 可选模板参数；具体语种译文由 UI 层 i18n 目录按 (zh, en) 解析
 struct LocalizedText {
   std::string zh;
   std::string en;
+  // 占位符参数：文本含 {key} 时按名称替换（如 {name}、{org}、{id}）
+  std::vector<std::pair<std::string, std::string>> args;
 
   bool empty() const noexcept { return zh.empty() && en.empty(); }
-  const std::string& resolve(bool english) const noexcept {
-    if (english) return !en.empty() ? en : zh;
-    return !zh.empty() ? zh : en;
+  // 不上目录时的双语直选；模板参数按 {key} 直接替换
+  std::string resolve(bool english) const {
+    std::string out = english ? (!en.empty() ? en : zh) : (!zh.empty() ? zh : en);
+    for (const auto& [key, value] : args) {
+      const std::string token = "{" + key + "}";
+      for (size_t pos = 0; (pos = out.find(token, pos)) != std::string::npos; pos += value.size()) {
+        out.replace(pos, token.size(), value);
+      }
+    }
+    return out;
   }
 };
 
@@ -167,7 +177,8 @@ public:
   };
 
   using OpenExternalUrlFn = std::function<bool(std::string_view url)>;
-  using ToastCallback = std::function<void(bool success, std::string text)>;
+  // Toast 文案携带源文对与模板参数，由 UI 层按当前界面语言解析
+  using ToastCallback = std::function<void(bool success, LocalizedText text)>;
 
   explicit ConnectorAccountService(OpenExternalUrlFn open_external_url = {});
   ~ConnectorAccountService();
@@ -204,7 +215,6 @@ public:
   void setOpenExternalUrl(OpenExternalUrlFn fn);
   void setUiNotify(std::function<void()> fn);
   void setToastCallback(ToastCallback fn);
-  void setEnglish(bool english);
 
 private:
   struct Record {
@@ -224,17 +234,16 @@ private:
     ToastCallback toast_cb;
     bool emit_toast = false;
     bool toast_success = false;
-    std::string toast_text;
+    LocalizedText toast_text;
     std::function<void()> ui_notify;
   };
 
   void collectFollowedEffectsLocked(Record& rec, PendingEffects& fx);
   static void dispatchEffects(const PendingEffects& fx);
-  static std::string actionFailedToastText(bool english);
+  static LocalizedText actionFailedToastText();
 
   std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
   mutable std::mutex mu_;
-  bool english_ = false;
   OpenExternalUrlFn open_external_url_;
   std::function<void()> ui_notify_;
   ToastCallback toast_cb_;

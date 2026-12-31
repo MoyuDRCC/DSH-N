@@ -3,6 +3,7 @@
 #include "agent/goal_state.h"
 #include "agent/team_state.h"
 #include "ui/model/trajectory_models.h"
+#include "ui/model/model_i18n.h"
 
 #include <nlohmann/json.hpp>
 
@@ -565,6 +566,10 @@ struct ProjectedSessionView {
 bool isContinuableFailureCode(std::string_view code) noexcept;
 
 // 统一处理 AUTH 脱敏与常见失败码本地化文案
-std::wstring formatFailureMessage(std::string_view code, std::string_view raw_message, bool english);
+std::wstring formatFailureMessage(std::string_view code,
+                                    std::string_view raw_message,
+                                    bool english,
+                                    const TrFn& tr = {},
+                                    std::string_view language = {});
 
 }  // namespace dsh::ui

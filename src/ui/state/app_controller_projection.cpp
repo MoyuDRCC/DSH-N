@@ -98,6 +98,7 @@ void AppController::syncLiveProjectionPrefs() {
   next.step_collapse_timing = config_.step_collapse_timing;
   next.folded_replies = config_.folded_replies;
   next.english = !config_.language.starts_with("zh");
+  next.language = config_.language;
   bool changed = false;
   {
     std::scoped_lock lk(proj_prefs_mu_);
@@ -221,7 +222,7 @@ ProjectedSessionView AppController::projectSessionEvents(const std::vector<compa
   const auto opts = makeOptsFromPrefs(liveProjectionPrefs(), std::move(session_id),
                                       std::move(workspace_utf8), tools_.get(), session_live,
                                       include_trajectory, skip_initial_system_prompt, max_materialized_turns,
-                                      std::move(origin), std::move(hdr_preset));
+                                      std::move(origin), std::move(hdr_preset), projectionTr());
   return SessionViewProjector::projectEvents(events, opts);
 }
 
@@ -238,7 +239,7 @@ Result<SessionViewProjector::IndexedLoadResult> AppController::projectSessionLog
   auto opts = makeOptsFromPrefs(liveProjectionPrefs(), std::move(session_id),
                                 std::move(workspace_utf8), tools_.get(), session_live,
                                 include_trajectory, false, max_materialized_turns,
-                                std::move(origin), std::move(hdr_preset));
+                                std::move(origin), std::move(hdr_preset), projectionTr());
   auto should_cancel = [this, expected_epoch]() -> bool {
     return expected_epoch != 0 &&
            projection_epoch_.load(std::memory_order_acquire) != expected_epoch;

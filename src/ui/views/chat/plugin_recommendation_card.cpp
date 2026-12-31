@@ -5,6 +5,7 @@
 #include "llm/types.h"
 #include "plugin/builtins/official_connectors_catalog.h"
 #include "plugin/plugin_manager.h"
+#include "ui/theme/i18n_catalog.h"
 #include "ui/widgets/view_common.h"
 
 #include <string>
@@ -165,7 +166,6 @@ void renderOfficialPluginRecommendationCard(
     const DshPalette& pal) {
   (void)conn;
   (void)item;
-  const bool en = ctrl->isEnglish();
   const std::string sid = ctrl->activeSessionId();
   auto ac_svc = ctrl->pluginManager().services().get<plugin::ActionCardsService>();
 
@@ -200,8 +200,12 @@ void renderOfficialPluginRecommendationCard(
     desc_u8 = utf::wideToUtf8(translateUtf8Pair(official_info->manifest.desc_zh, official_info->manifest.desc_en));
   }
   if (connector_spec != nullptr) {
-    if (title_u8.empty()) title_u8 = en ? connector_spec->title_en : connector_spec->title_zh;
-    if (desc_u8.empty()) desc_u8 = en ? connector_spec->desc_en : connector_spec->desc_zh;
+    if (title_u8.empty()) {
+      title_u8 = utf::wideToUtf8(translateUtf8Pair(connector_spec->title_zh, connector_spec->title_en));
+    }
+    if (desc_u8.empty()) {
+      desc_u8 = utf::wideToUtf8(translateUtf8Pair(connector_spec->desc_zh, connector_spec->desc_en));
+    }
   }
   if (title_u8.empty()) title_u8 = prop.title;
   if (desc_u8.empty()) desc_u8 = prop.brief;

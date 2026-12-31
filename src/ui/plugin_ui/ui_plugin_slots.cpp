@@ -406,7 +406,7 @@ bool UiPluginHost::renderToolMetaCard(const ChatDisplayItem& item, const DshPale
     const std::string entry = safeJsonStr(m, "entry", "index.html");
     const float h = static_cast<float>(std::clamp<int64_t>(safeJsonInt(m, "height", 260), 120, 640));
     if (!pid.empty() && ui_gateway_->ensureStarted()) {
-      ui_gateway_->updateUiContext(pal, bridge_.isDarkTheme(), en);
+      ui_gateway_->updateUiContext(pal, bridge_.isDarkTheme(), currentUiLanguageCode());
       std::string url = ui_gateway_->pageUrl(pid, entry);
       if (!item.call_id.empty()) {
         url += (url.find('?') == std::string::npos ? "?callId=" : "&callId=") + item.call_id;

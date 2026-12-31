@@ -275,7 +275,6 @@ void renderBrowserViewportPopover(const std::shared_ptr<AppController>& ctrl,
                                   const DshPalette& pal,
                                   const BrowserTabState& bst,
                                   const std::wstring& cid) {
-  const bool en = ctrl->isEnglish();
   const auto& vp = bst.viewport;
   const bool active = vp.active();
   auto pop_open = el::ui::UseState(false);
@@ -333,10 +332,10 @@ void renderBrowserViewportPopover(const std::shared_ptr<AppController>& ctrl,
       pp,
       [&]() {
         const std::wstring mob_suffix =
-            (active && vp.mobile) ? (en ? L" · Mobile" : L" · 移动端") : L"";
+            (active && vp.mobile) ? std::wstring(ctrl->tr(L" · 移动端", L" · Mobile")) : L"";
         const std::wstring tip = active
-                                     ? (en ? (L"Viewport: " + std::to_wstring(vp.width) + L"×" + std::to_wstring(vp.height) + mob_suffix)
-                                           : (L"视口仿真：" + std::to_wstring(vp.width) + L"×" + std::to_wstring(vp.height) + mob_suffix))
+                                     ? (std::wstring(ctrl->tr(L"视口仿真：", L"Viewport: ")) + std::to_wstring(vp.width) +
+                                        L"×" + std::to_wstring(vp.height) + mob_suffix)
                                      : std::wstring(ctrl->tr(L"视口尺寸仿真", L"Viewport emulation"));
         renderDshTooltip(
             tip, el::Placement::BelowCenter,
@@ -426,10 +425,10 @@ void renderBrowserViewportPopover(const std::shared_ptr<AppController>& ctrl,
                     }
                   }),
                   [&]() {
-                    renderText(en ? item.label_en : item.label_zh, 12.f,
+                    renderText(ctrl->tr(item.label_zh, item.label_en), 12.f,
                                selected ? el::Tk::kColorPrimary : el::Tk::kColorTextPrimary,
                                selected ? 600 : 400, el::Mod().growWeight(1.f));
-                    renderText(en ? item.dim_en : item.dim_zh, 11.f, el::Tk::kColorTextPlaceholder, 400);
+                    renderText(ctrl->tr(item.dim_zh, item.dim_en), 11.f, el::Tk::kColorTextPlaceholder, 400);
                     if (selected) renderDshIcon(DshIcon::CheckMark, 12.f, pal.accent);
                   });
             }

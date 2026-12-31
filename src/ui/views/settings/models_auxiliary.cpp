@@ -2,6 +2,7 @@
 
 #include "base/utf.h"
 #include "ui/theme/dsh_icons.h"
+#include "ui/theme/i18n_catalog.h"
 #include "ui/widgets/form_controls.h"
 
 #include <algorithm>
@@ -79,8 +80,11 @@ std::wstring unavailableLabel(const std::shared_ptr<AppController>& ctrl, std::w
 }
 
 std::wstring defaultNameLabel(const std::shared_ptr<AppController>& ctrl, std::wstring_view name) {
-  if (ctrl->isEnglish()) return L"Default (" + std::wstring(name) + L")";
-  return L"默认（" + std::wstring(name) + L"）";
+  std::wstring out(ctrl->tr(L"默认（{mode}）", L"Default ({mode})"));
+  if (const size_t pos = out.find(L"{mode}"); pos != std::wstring::npos) {
+    out.replace(pos, 6, name);
+  }
+  return out;
 }
 
 std::wstring exactKey(std::string_view provider, std::string_view model) {
@@ -527,7 +531,7 @@ void renderPluginAuxiliarySection(const std::shared_ptr<AppController>& ctrl,
         if (task.owner_plugin != plugin.manifest.id || task.ns.empty()) continue;
         RowSpec row;
         row.ns = task.ns;
-        row.label = w(ctrl->isEnglish() ? task.label_en : task.label_zh);
+        row.label = translateUtf8Pair(task.label_zh, task.label_en);
         row.task = &task;
         row.model = effectiveChoice(&task, task.model);
         row.effort = task.reasoning_effort;

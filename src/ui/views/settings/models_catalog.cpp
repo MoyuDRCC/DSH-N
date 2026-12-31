@@ -178,6 +178,11 @@ bool isValidHttpUrl(std::string_view url) noexcept {
 }
 
 std::wstring validateApiKeyDraft(std::wstring_view raw, bool is_new, bool is_english) {
+  return validateApiKeyDraft(raw, is_new, ModelTranslationFn(
+      [is_english](const wchar_t* zh, const wchar_t* en) { return std::wstring(is_english ? en : zh); }));
+}
+
+std::wstring validateApiKeyDraft(std::wstring_view raw, bool is_new, const ModelTranslationFn& tr) {
   if (raw.empty()) return {};
   bool all_ws = true;
   for (wchar_t ch : raw) {
@@ -185,17 +190,17 @@ std::wstring validateApiKeyDraft(std::wstring_view raw, bool is_new, bool is_eng
       all_ws = false;
     }
     if (ch < 0x20 || ch > 0x7E) {
-      return is_english ? L"This API key is not in a valid format. Please check it."
-                        : L"该 API 密钥格式错误，请检查。";
+      return tr(L"该 API 密钥格式错误，请检查。",
+                L"This API key is not in a valid format. Please check it.");
     }
   }
   if (all_ws) {
     if (is_new) {
-      return is_english ? L"Enter the API key, or leave the field empty if this provider authenticates another way."
-                        : L"请输入 API 密钥；若该提供商以其他方式鉴权，可以留空。";
+      return tr(L"请输入 API 密钥；若该提供商以其他方式鉴权，可以留空。",
+                L"Enter the API key, or leave the field empty if this provider authenticates another way.");
     }
-    return is_english ? L"Enter the API key, or leave the field empty to keep the stored one."
-                      : L"请输入 API 密钥；留空则保持已存储的密钥。";
+    return tr(L"请输入 API 密钥；留空则保持已存储的密钥。",
+              L"Enter the API key, or leave the field empty to keep the stored one.");
   }
   return {};
 }
@@ -248,6 +253,18 @@ ModelsListValidation validateModelsList(
     bool check_reasoning,
     const ProtocolReasoningRule& rule,
     bool is_english) {
+  return validateModelsList(models, raw_capacities, check_reasoning, rule,
+                            ModelTranslationFn([is_english](const wchar_t* zh, const wchar_t* en) {
+                              return std::wstring(is_english ? en : zh);
+                            }));
+}
+
+ModelsListValidation validateModelsList(
+    const std::vector<compat::ModelDefinition>& models,
+    const std::vector<std::pair<std::wstring, std::wstring>>& raw_capacities,
+    bool check_reasoning,
+    const ProtocolReasoningRule& rule,
+    const ModelTranslationFn& tr) {
   std::unordered_set<std::string> seen;
   for (size_t i = 0; i < models.size(); ++i) {
     const auto& m = models[i];
@@ -255,23 +272,23 @@ ModelsListValidation validateModelsList(
     while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.erase(trimmed.begin());
     while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t')) trimmed.pop_back();
     if (trimmed.empty()) {
-      return {false, i, is_english ? L"Model ID is required." : L"模型 ID 不能为空。"};
+      return {false, i, tr(L"模型 ID 不能为空。", L"Model ID is required.")};
     }
     if (!seen.insert(trimmed).second) {
-      return {false, i, is_english ? L"Model ID must be unique." : L"模型 ID 不能重复。"};
+      return {false, i, tr(L"模型 ID 不能重复。", L"Model ID must be unique.")};
     }
     if (i < raw_capacities.size()) {
       bool cw_bad = false;
       (void)parseCapacityStrict(raw_capacities[i].first, cw_bad);
       if (cw_bad) {
-        return {false, i, is_english ? L"Context window must be a positive count, like 131072, 256K, or 1M."
-                                     : L"上下文窗口必须是正数，例如 131072、256K 或 1M。"};
+        return {false, i, tr(L"上下文窗口必须是正数，例如 131072、256K 或 1M。",
+                             L"Context window must be a positive count, like 131072, 256K, or 1M.")};
       }
       bool mt_bad = false;
       (void)parseCapacityStrict(raw_capacities[i].second, mt_bad);
       if (mt_bad) {
-        return {false, i, is_english ? L"Max output tokens must be a positive count, like 8192, 64K, or 1M."
-                                     : L"最大输出 token 数必须是正数，例如 8192、64K 或 1M。"};
+        return {false, i, tr(L"最大输出 token 数必须是正数，例如 8192、64K 或 1M。",
+                             L"Max output tokens must be a positive count, like 8192, 64K, or 1M.")};
       }
     }
     if (check_reasoning && m.has_reasoning_efforts) {
@@ -281,24 +298,23 @@ ModelsListValidation validateModelsList(
           const bool in_allowed = std::find(rule.levels.begin(), rule.levels.end(), lvl) != rule.levels.end();
           if (!in_allowed || wire != lvl) {
             return {false, i,
-                    is_english
-                        ? L"This API protocol accepts only the minimal, low, medium, high, and xhigh levels, each with its level name as the API value. Change or remove the other levels."
-                        : L"此 API 协议仅接受 minimal、low、medium、high 和 xhigh 档位，且每个档位的 API 参数值须与档位名称相同。请修改或删除其他档位。"};
+                    tr(L"此 API 协议仅接受 minimal、low、medium、high 和 xhigh 档位，且每个档位的 API 参数值须与档位名称相同。请修改或删除其他档位。",
+                       L"This API protocol accepts only the minimal, low, medium, high, and xhigh levels, each with its level name as the API value. Change or remove the other levels.")};
           }
         }
         if (lvl != "off") {
           has_non_off = true;
           if (wire.find_first_not_of(" \t\r\n") == std::string::npos) {
             return {false, i,
-                    is_english ? L"Every level besides Off needs an API value, and no value can be empty."
-                               : L"Off 以外的档位都需要填写 API 参数值，且参数值不能为空字符串。"};
+                    tr(L"Off 以外的档位都需要填写 API 参数值，且参数值不能为空字符串。",
+                       L"Every level besides Off needs an API value, and no value can be empty.")};
           }
         }
       }
       if (!has_non_off) {
         return {false, i,
-                is_english ? L"Add at least one level besides Off, or turn reasoning levels off."
-                           : L"至少添加一个 Off 以外的档位；不需要思考请关闭推理等级。"};
+                tr(L"至少添加一个 Off 以外的档位；不需要思考请关闭推理等级。",
+                   L"Add at least one level besides Off, or turn reasoning levels off.")};
       }
     }
   }
@@ -327,8 +343,13 @@ const std::vector<std::string>& defaultRetryableCodes() {
 }
 
 std::wstring retryCodeDisplayLabel(std::string_view code, bool is_english) {
+  return retryCodeDisplayLabel(code, ModelTranslationFn(
+      [is_english](const wchar_t* zh, const wchar_t* en) { return std::wstring(is_english ? en : zh); }));
+}
+
+std::wstring retryCodeDisplayLabel(std::string_view code, const ModelTranslationFn& tr) {
   for (const auto& d : builtinRetryCodeDescriptors()) {
-    if (code == d.code) return is_english ? d.en : d.zh;
+    if (code == d.code) return tr(d.zh, d.en);
   }
   return utf::utf8ToWide(code);
 }

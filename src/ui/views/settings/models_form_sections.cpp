@@ -6,11 +6,20 @@
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
+#include <string_view>
 #include <unordered_set>
 
 namespace dsh::ui {
 
 namespace {
+
+std::wstring trWithValue(const std::shared_ptr<AppController>& ctrl, const wchar_t* zh, const wchar_t* en,
+                          std::wstring_view token, std::wstring_view value) {
+  std::wstring out(ctrl->tr(zh, en));
+  const size_t pos = out.find(token);
+  if (pos != std::wstring::npos) out.replace(pos, token.size(), value);
+  return out;
+}
 
 std::wstring joinEnvVars(const std::vector<std::string>& envs, std::string_view fallback) {
   if (envs.empty()) return utf::utf8ToWide(fallback);
@@ -56,11 +65,11 @@ void renderApiKeyField(const std::shared_ptr<AppController>& ctrl,
       env_list = spec->env_fallbacks;
     }
     const std::wstring envs_w = joinEnvVars(env_list, snap.key_ref);
-    key_help = ctrl->isEnglish()
-                   ? (L"Saved credentials are used first. Environment fallbacks shown here, in order: " + envs_w +
-                      L". Sources are launch environment, $cwd/.env, then $DSH_HOME/.env.")
-                   : (L"优先使用已保存的凭据。此处显示的环境后备按以下顺序排列：" + envs_w +
-                      L"。来源依次为启动环境、$cwd/.env、$DSH_HOME/.env。");
+    key_help = trWithValue(
+        ctrl,
+        L"优先使用已保存的凭据。此处显示的环境后备按以下顺序排列：{env}。来源依次为启动环境、$cwd/.env、$DSH_HOME/.env。",
+        L"Saved credentials are used first. Environment fallbacks shown here, in order: {env}. Sources are launch environment, $cwd/.env, then $DSH_HOME/.env.",
+        L"{env}", envs_w);
   }
 
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
@@ -72,9 +81,9 @@ void renderApiKeyField(const std::shared_ptr<AppController>& ctrl,
             ? utf::utf8ToWide(cred_info.masked.empty() ? "••••••••" : cred_info.masked)
             : (is_create_custom
                    ? std::wstring(ctrl->tr(L"输入 API 密钥", L"Enter your API key"))
-                   : (ctrl->isEnglish()
-                          ? (L"Leave blank to use env as auth (" + utf::utf8ToWide(snap.key_ref) + L")")
-                          : (L"留空使用环境认证（" + utf::utf8ToWide(snap.key_ref) + L"）")));
+                   : trWithValue(ctrl, L"留空使用环境认证（{hint}）",
+                                 L"Leave blank to use env as auth ({hint})", L"{hint}",
+                                 utf::utf8ToWide(snap.key_ref)));
 
     el::ui::InputProps ki;
     ki.value = snap.key_input;
@@ -123,11 +132,11 @@ void renderApiKeyField(const std::shared_ptr<AppController>& ctrl,
       std::wstring hint_txt;
       el::TokenId hint_tok = el::Tk::kColorTextPlaceholder;
       if (snap.clear_saved_key) {
-        hint_txt = ctrl->isEnglish()
-                       ? (L"Apply to clear the saved API key. Environment authentication will be used (" +
-                          utf::utf8ToWide(snap.key_ref) + L").")
-                       : (L"保存以清除已保存的 API 密钥。之后使用环境认证（" +
-                          utf::utf8ToWide(snap.key_ref) + L"）。");
+        hint_txt = trWithValue(
+            ctrl,
+            L"保存以清除已保存的 API 密钥。之后使用环境认证（{hint}）。",
+            L"Apply to clear the saved API key. Environment authentication will be used ({hint}).",
+            L"{hint}", utf::utf8ToWide(snap.key_ref));
         hint_tok = el::Tk::kColorWarning;
       } else if (!snap.key_input.empty() && has_saved_file_key) {
         hint_txt = std::wstring(ctrl->tr(L"保存以替换已保存的 API 密钥。", L"Apply to replace the saved API key."));
@@ -135,9 +144,9 @@ void renderApiKeyField(const std::shared_ptr<AppController>& ctrl,
         hint_txt = std::wstring(ctrl->tr(L"使用已保存的 API 密钥。", L"Use the existing saved API key."));
         hint_tok = el::Tk::kColorSuccess;
       } else if (cred_info.configured) {
-        hint_txt = ctrl->isEnglish()
-                       ? (L"Env var detected. (" + utf::utf8ToWide(snap.key_ref) + L")")
-                       : (L"已检测到环境变量（" + utf::utf8ToWide(snap.key_ref) + L"）");
+        hint_txt = trWithValue(ctrl, L"已检测到环境变量（{hint}）",
+                               L"Env var detected. ({hint})", L"{hint}",
+                               utf::utf8ToWide(snap.key_ref));
         hint_tok = el::Tk::kColorSuccess;
       } else if (is_deepseek && ctrl->accountSnapshot().signed_in) {
         hint_txt = std::wstring(ctrl->tr(
@@ -145,11 +154,11 @@ void renderApiKeyField(const std::shared_ptr<AppController>& ctrl,
             L"No API key stored; requests will authenticate via your signed-in DeepSeek account."));
         hint_tok = el::Tk::kColorSuccess;
       } else {
-        hint_txt = ctrl->isEnglish()
-                       ? (L"Env var not detected. Enter an API key, or configure " +
-                          utf::utf8ToWide(snap.key_ref) + L" in your env.")
-                       : (L"未检测到环境变量。请填写 API 密钥，或设置环境变量 " +
-                          utf::utf8ToWide(snap.key_ref) + L"。");
+        hint_txt = trWithValue(
+            ctrl,
+            L"未检测到环境变量。请填写 API 密钥，或设置环境变量 {hint}。",
+            L"Env var not detected. Enter an API key, or configure {hint} in your env.",
+            L"{hint}", utf::utf8ToWide(snap.key_ref));
         hint_tok = el::Tk::kColorWarning;
       }
       el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
@@ -167,26 +176,26 @@ void renderRetryPolicyEditor(const std::shared_ptr<AppController>& ctrl,
                              const RetryPolicyDraftValidation& validation,
                              bool show_validation) {
   const auto snap = draft_st.get();
-  const bool en = ctrl->isEnglish();
-
-  static const std::vector<el::ui::SelectOption> kRetryModesZh = {
-      {L"默认（仅临时错误）", L"default"},
-      {L"仅临时错误", L"normal"},
-      {L"所有错误", L"always"},
-      {L"不重试", L"off"},
+  const ModelTranslationFn tr = [ctrl](const wchar_t* zh, const wchar_t* en) {
+    return std::wstring(ctrl->tr(zh, en));
   };
-  static const std::vector<el::ui::SelectOption> kRetryModesEn = {
-      {L"Default (Transient errors)", L"default"},
-      {L"Transient errors", L"normal"},
-      {L"All errors", L"always"},
-      {L"Off (No retry)", L"off"},
+  const std::wstring transient = tr(L"仅临时错误", L"Transient errors");
+  std::wstring default_mode_label = tr(L"默认（{mode}）", L"Default ({mode})");
+  if (const size_t pos = default_mode_label.find(L"{mode}"); pos != std::wstring::npos) {
+    default_mode_label.replace(pos, 6, transient);
+  }
+  const std::vector<el::ui::SelectOption> retry_modes = {
+      {default_mode_label, L"default"},
+      {transient, L"normal"},
+      {tr(L"所有错误", L"All errors"), L"always"},
+      {tr(L"不重试", L"Off (No retry)"), L"off"},
   };
 
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
     renderModelsFieldLabel(ctrl->tr(L"重试策略", L"Retry policy"), pal);
 
     el::ui::SelectProps rs;
-    rs.options = en ? &kRetryModesEn : &kRetryModesZh;
+    rs.options = &retry_modes;
     rs.value = snap.retry_mode.empty() ? L"default" : snap.retry_mode;
     rs.size = el::ControlSize::Md;
     rs.onChange = [draft_st](std::wstring v) mutable {
@@ -254,7 +263,7 @@ void renderRetryPolicyEditor(const std::shared_ptr<AppController>& ctrl,
                     const std::string& code = all_choices[idx];
                     const bool is_sel =
                         std::find(selected.begin(), selected.end(), code) != selected.end();
-                    const std::wstring lbl = retryCodeDisplayLabel(code, en);
+                    const std::wstring lbl = retryCodeDisplayLabel(code, tr);
                     el::ui::Row(el::Mod().growWeight(1.f).alignItems(el::Align::Center), [&]() {
                       renderMonochromeCheckbox(
                           pal, lbl, is_sel, (selected.size() == 1 && is_sel),
@@ -442,11 +451,9 @@ void renderModelReasoningEfforts(const std::shared_ptr<AppController>& ctrl,
   const auto snap = draft_st.get();
   if (model_idx >= snap.models.size() || rule.levels.empty()) return;
   const auto& m = snap.models[model_idx];
-  const bool en = ctrl->isEnglish();
-
-  const std::wstring help_text =
-      en ? L"The API value is sent in the request's reasoning-effort field, such as OpenAI's reasoning_effort. It defaults to the level name; if the model provider's API documentation specifies another value, use that. Add Off only if the model can turn reasoning off. Its API value is optional: when empty, the API protocol's own off instruction is sent, if any; when filled, protocols that accept a value send it as written."
-         : L"API 参数值会写入请求的推理强度字段（如 OpenAI 的 reasoning_effort），默认与档位名相同；如有不同，以模型提供商的 API 文档为准。只有模型支持关闭思考时才添加 Off。它的参数值可以留空：留空时发送 API 协议自带的关闭指令，协议没有则不发送；填写后，接受参数值的协议会原样发送。";
+  const std::wstring help_text = std::wstring(ctrl->tr(
+      L"API 参数值会写入请求的推理强度字段（如 OpenAI 的 reasoning_effort），默认与档位名相同；如有不同，以模型提供商的 API 文档为准。只有模型支持关闭思考时才添加 Off。它的参数值可以留空：留空时发送 API 协议自带的关闭指令，协议没有则不发送；填写后，接受参数值的协议会原样发送。",
+      L"The API value is sent in the request's reasoning-effort field, such as OpenAI's reasoning_effort. It defaults to the level name; if the model provider's API documentation specifies another value, use that. Add Off only if the model can turn reasoning off. Its API value is optional: when empty, the API protocol's own off instruction is sent, if any; when filled, protocols that accept a value send it as written."));
 
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
     // 顶部行：推理等级 + 可点击/键盘可聚焦的 ? 富文本提示 + 黑白高对比开关 Switch

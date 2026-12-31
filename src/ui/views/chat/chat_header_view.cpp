@@ -15,12 +15,21 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace dsh::ui {
 
 namespace {
+
+std::wstring headerTrValue(const std::shared_ptr<AppController>& ctrl, const wchar_t* zh, const wchar_t* en,
+                            std::wstring_view token, std::wstring_view value) {
+  std::wstring out(ctrl->tr(zh, en));
+  const size_t pos = out.find(token);
+  if (pos != std::wstring::npos) out.replace(pos, token.size(), value);
+  return out;
+}
 
 // 构造顶栏「更多操作 (...)」与「标题右键」分离菜单数据
 struct SessionHeaderMenuData {
@@ -282,8 +291,8 @@ void renderSessionSchedulesHeaderBtn(const std::shared_ptr<AppController>& ctrl,
         pp,
         [&]() {
           const std::wstring tip =
-              en ? (std::to_wstring(mine.size()) + L" active automations")
-                 : (std::to_wstring(mine.size()) + L" 个已开启的自动化任务");
+              headerTrValue(ctrl, L"{count} 个已开启的自动化任务", L"{count} active automations",
+                            L"{count}", std::to_wstring(mine.size()));
           renderDshTooltip(
               tip,
               el::Placement::BelowEnd,
@@ -337,7 +346,7 @@ void renderSessionSchedulesHeaderBtn(const std::shared_ptr<AppController>& ctrl,
               std::wstring next_line;
               if (next_ms > 0) {
                 const auto parts = formatNextRunParts(next_ms, now_ms, en);
-                next_line = (en ? L"Next: " : L"下次 ") + parts.absolute;
+                next_line = headerTrValue(ctrl, L"下次 {time}", L"Next: {time}", L"{time}", parts.absolute);
                 if (!parts.relative.empty()) next_line += L" " + parts.relative;
               }
 
@@ -568,7 +577,11 @@ void renderSessionTitleOrLineage(const std::shared_ptr<AppController>& ctrl,
     std::vector<el::ui::DropdownItem> sib_items;
     for (const auto& sb : lin.siblings) {
       if (sb.child_session_id.empty() || sb.external || sb.mode == "external") continue;
-      std::wstring lbl = !sb.role_title.empty() ? sb.role_title : (!sb.agent_type.empty() ? sb.agent_type : L"subagent");
+      std::wstring lbl = !sb.role_title.empty()
+                             ? sb.role_title
+                             : (!sb.agent_type.empty()
+                                    ? sb.agent_type
+                                    : std::wstring(ctrl->tr(L"子智能体", L"Subagent")));
       if (sb.child_session_id == ctrl->activeSessionId()) lbl = L"✓ " + lbl;
       sib_items.push_back({utf::utf8ToWide(sb.child_session_id), std::move(lbl)});
     }
@@ -577,7 +590,11 @@ void renderSessionTitleOrLineage(const std::shared_ptr<AppController>& ctrl,
     for (const auto& ch : lin.children) {
       if (ch.child_session_id.empty() || ch.external || ch.mode == "external") continue;
       has_usable_child = true;
-      std::wstring lbl = !ch.role_title.empty() ? ch.role_title : (!ch.agent_type.empty() ? ch.agent_type : L"subagent");
+      std::wstring lbl = !ch.role_title.empty()
+                             ? ch.role_title
+                             : (!ch.agent_type.empty()
+                                    ? ch.agent_type
+                                    : std::wstring(ctrl->tr(L"子智能体", L"Subagent")));
       sib_items.push_back({utf::utf8ToWide(ch.child_session_id), L"  ↳ " + lbl});
     }
 

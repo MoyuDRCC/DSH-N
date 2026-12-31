@@ -176,6 +176,7 @@ void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,
                            const DshPalette& pal,
                            float body_fs,
                            float secondary_fs) {
+  const TrFn tr = [&ctrl](const wchar_t* zh, const wchar_t* en) { return std::wstring(ctrl->tr(zh, en)); };
   constexpr size_t kSubCallListLimit = 24;
   constexpr size_t kSubCallListInitial = 20;
   // 无条件分配 Hook 并以单一 Column 作为外层 Key(0x7002u) 的唯一根节点，确保增删子调用时槽位序稳定
@@ -259,7 +260,7 @@ void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,
       const el::TokenId summary_tok =
           sc.is_error ? el::Tk::kColorDanger : (sc_interrupted ? warnLabelToken() : title_tok);
       const el::Color summary_col = sc.is_error ? pal.danger : (sc_interrupted ? pal.warning : fg);
-      const std::wstring sc_title(localizeSubCallTitle(sc.name, ctrl->isEnglish()));
+      const std::wstring sc_title = localizeSubCallTitle(sc.name, ctrl->isEnglish(), tr);
       const int title_weight = sc.name.starts_with(L"cordis_") ? 500 : 400;
 
       const bool is_file_subcall =
@@ -413,7 +414,7 @@ void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,
                     if (sc_background) {
                       renderStatusPillBadge(ctrl->tr(L"后台", L"BG"), pal.accent, pal);
                     } else if (sc_exit.has_exit_code && sc_exit.exit_code != 0) {
-                      renderExitCodeBadge(sc_exit.exit_code, pal, ctrl->isEnglish());
+                      renderExitCodeBadge(sc_exit.exit_code, pal, ctrl->isEnglish(), tr);
                     }
                   });
             });
@@ -499,10 +500,10 @@ void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,
       const bool hot = om_hover.get();
       const el::Color fg = hot ? pal.text_secondary : pal.text_tertiary;
       const el::TokenId txt_tok = hot ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPlaceholder;
-      const std::wstring lbl =
-          ctrl->isEnglish()
-              ? (L"Show more (" + std::to_wstring(omitted) + L" hidden)")
-              : (L"显示更多（已折叠 " + std::to_wstring(omitted) + L" 项）");
+      const std::wstring lbl = trTextSub(tr, ctrl->isEnglish(),
+                                          L"显示更多（已折叠 {count} 项）",
+                                          L"Show more ({count} hidden)",
+                                          L"{count}", std::to_wstring(omitted));
       el::ui::Row(
           el::Mod()
               .fillMaxWidth()

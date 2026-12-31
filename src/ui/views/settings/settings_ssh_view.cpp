@@ -33,6 +33,14 @@ bool containsIgnoreCaseW(const std::wstring& haystack, const std::wstring& needl
   return toLower(haystack).find(toLower(needle)) != std::wstring::npos;
 }
 
+std::wstring trWithValue(const std::shared_ptr<AppController>& ctrl, const wchar_t* zh, const wchar_t* en,
+                          std::wstring_view token, std::wstring_view value) {
+  std::wstring out(ctrl->tr(zh, en));
+  const size_t pos = out.find(token);
+  if (pos != std::wstring::npos) out.replace(pos, token.size(), value);
+  return out;
+}
+
 std::wstring_view authKindLabel(const std::shared_ptr<AppController>& ctrl, const std::string& kind) {
   if (kind == "key") return ctrl->tr(L"密钥", L"Key");
   if (kind == "password") return ctrl->tr(L"密码", L"Password");
@@ -508,9 +516,8 @@ void renderSettingsSshSection(const std::shared_ptr<AppController>& ctrl, const 
 
                               if (online && ait->second.active_forwards > 0) {
                                 const std::wstring fw_lbl =
-                                    ctrl->isEnglish()
-                                        ? (std::to_wstring(ait->second.active_forwards) + L" forward(s)")
-                                        : (L"转发 " + std::to_wstring(ait->second.active_forwards) + L" 条");
+                                    trWithValue(ctrl, L"转发 {count} 条", L"{count} forward(s)",
+                                                L"{count}", std::to_wstring(ait->second.active_forwards));
                                 renderHoverSurface(
                                     el::LayoutKind::Row,
                                     el::Mod()
@@ -638,9 +645,8 @@ void renderSettingsSshSection(const std::shared_ptr<AppController>& ctrl, const 
                       el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
                         renderMetaPill(pal, utf::utf8ToWide(f.host_id), el::Tk::kColorPrimary, pal.accent_soft);
                         const std::wstring conn_txt =
-                            ctrl->isEnglish()
-                                ? (std::to_wstring(f.active_connections) + L" active conn(s)")
-                                : (L"活跃连接 " + std::to_wstring(f.active_connections));
+                            trWithValue(ctrl, L"活跃连接 {count}", L"{count} active conn(s)",
+                                        L"{count}", std::to_wstring(f.active_connections));
                         el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
                         cf.size = 11.5f;
                         el::ui::TextProps ctp{conn_txt, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};

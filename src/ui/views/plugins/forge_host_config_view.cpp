@@ -111,7 +111,6 @@ void renderForgeHostRow(const std::shared_ptr<AppController>& ctrl,
                         bool removable,
                         const std::shared_ptr<plugin::ForgeService>& forge_svc,
                         std::function<void()> on_remove) {
-  const bool en = ctrl->isEnglish();
   const std::string platform = is_github ? "github" : "gitlab";
   const plugin::ForgeHostProbeResult probe =
       (is_saved && forge_svc) ? forge_svc->hostProbeSnapshot(platform, host) : plugin::ForgeHostProbeResult{};
@@ -171,7 +170,7 @@ void renderForgeHostRow(const std::shared_ptr<AppController>& ctrl,
         // 删除按钮（自动发现行与仅剩最后一台主机时禁用并提示原因）
         const std::wstring tip =
             removable
-                ? (en ? (L"Remove " + utf::utf8ToWide(host)) : (L"移除 " + utf::utf8ToWide(host)))
+                ? (std::wstring(ctrl->tr(L"移除 ", L"Remove ")) + utf::utf8ToWide(host))
                 : (is_auto
                        ? std::wstring(ctrl->tr(L"已通过 glab 登录自动发现，在终端退出登录后会自动移除",
                                                L"Auto-discovered from glab sign-in; sign out in terminal to remove"))
@@ -241,7 +240,6 @@ void renderForgeHostConfigView(const std::shared_ptr<AppController>& ctrl,
                                std::string_view row_id,
                                const DshPalette& pal) {
   const bool is_github = (row_id == "forge-github");
-  const bool en = ctrl->isEnglish();
   const std::string platform = is_github ? "github" : "gitlab";
   const char* self_key = is_github ? "github_hosts" : "gitlab_hosts";
   const char* other_key = is_github ? "gitlab_hosts" : "github_hosts";
@@ -319,7 +317,7 @@ void renderForgeHostConfigView(const std::shared_ptr<AppController>& ctrl,
       draft_st.set(std::move(d));
     }};
 
-    auto onAddHost = [ctrl, draft_st, is_github, en, self_key, other_hosts]() mutable {
+    auto onAddHost = [ctrl, draft_st, is_github, self_key, other_hosts]() mutable {
       auto d = draft_st.peek();
       const std::string raw_u8 = trimAsciiCopy(utf::wideToUtf8(d.add_input));
       if (raw_u8.empty()) return;
@@ -335,17 +333,17 @@ void renderForgeHostConfigView(const std::shared_ptr<AppController>& ctrl,
         return;
       }
       if (std::find(d.hosts.begin(), d.hosts.end(), norm) != d.hosts.end()) {
-        d.add_error = en ? (utf::utf8ToWide(norm) + L" is already in the list.")
-                         : (utf::utf8ToWide(norm) + L" 已在列表中。");
+        d.add_error = utf::utf8ToWide(norm) +
+                      std::wstring(ctrl->tr(L" 已在列表中。", L" is already in the list."));
         draft_st.set(std::move(d));
         return;
       }
       if (std::find(other_hosts.begin(), other_hosts.end(), norm) != other_hosts.end()) {
         d.add_error = is_github
-                          ? (en ? (utf::utf8ToWide(norm) + L" is already used by the GitLab component.")
-                                : (utf::utf8ToWide(norm) + L" 已由 GitLab 组件使用，不能重复配置为 GitHub 主机。"))
-                          : (en ? (utf::utf8ToWide(norm) + L" is already used by the GitHub component.")
-                                : (utf::utf8ToWide(norm) + L" 已由 GitHub 组件使用，不能重复配置为 GitLab 主机。"));
+                          ? (utf::utf8ToWide(norm) + std::wstring(ctrl->tr(L" 已由 GitLab 组件使用，不能重复配置为 GitHub 主机。",
+                                                                         L" is already used by the GitLab component.")))
+                          : (utf::utf8ToWide(norm) + std::wstring(ctrl->tr(L" 已由 GitHub 组件使用，不能重复配置为 GitLab 主机。",
+                                                                         L" is already used by the GitHub component.")));
         draft_st.set(std::move(d));
         return;
       }

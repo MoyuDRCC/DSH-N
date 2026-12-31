@@ -12,8 +12,9 @@ inline SessionViewProjector::Options makeOptsFromPrefs(const AppController::Live
                                                 bool include_trajectory,
                                                 bool skip_initial_system_prompt = false,
                                                 int max_materialized_turns = 0,
-                                                std::string session_origin = {},
-                                                std::optional<std::string> initial_header_preset = std::nullopt) {
+                                               std::string session_origin = {},
+                                                std::optional<std::string> initial_header_preset = std::nullopt,
+                                                TrFn tr = {}) {
   SessionViewProjector::Options opts;
   opts.session_id = std::move(session_id);
   opts.workspace_utf8 = std::move(workspace_utf8);
@@ -23,6 +24,8 @@ inline SessionViewProjector::Options makeOptsFromPrefs(const AppController::Live
   opts.step_collapse_timing = prefs.step_collapse_timing;
   opts.folded_replies = prefs.folded_replies;
   opts.english = prefs.english;
+  opts.tr = std::move(tr);
+  opts.language = prefs.language;
   opts.session_live = session_live;
   opts.include_trajectory = include_trajectory;
   opts.skip_initial_system_prompt = skip_initial_system_prompt;

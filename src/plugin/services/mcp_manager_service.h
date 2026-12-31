@@ -99,19 +99,7 @@ struct McpAccountCopy {
 // 生成自定义 MCP OAuth 服务器的默认双语文案
 inline McpAccountCopy makeDefaultCustomMcpAccountCopy(std::string_view server_name) {
   auto fill = [server_name](std::string_view zh, std::string_view en) -> LocalizedText {
-    auto rep = [server_name](std::string_view tpl) {
-      std::string out;
-      out.reserve(tpl.size() + server_name.size());
-      for (size_t p = 0; p < tpl.size();) {
-        const size_t hit = tpl.find("{name}", p);
-        if (hit == std::string_view::npos) { out.append(tpl.substr(p)); break; }
-        out.append(tpl.substr(p, hit - p));
-        out.append(server_name);
-        p = hit + 6;
-      }
-      return out;
-    };
-    return {rep(zh), rep(en)};
+    return {std::string(zh), std::string(en), {{"name", std::string(server_name)}}};
   };
   McpAccountCopy c;
   c.title = {"账号", "Account"};

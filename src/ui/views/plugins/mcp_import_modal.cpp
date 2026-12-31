@@ -9,6 +9,7 @@
 #include "ui/views/plugins/risk_confirm_modal.h"
 #include "ui/widgets/dsh_segmented_slider.h"
 #include "ui/widgets/dsh_tooltip.h"
+#include "ui/widgets/localized_text.h"
 
 #include <algorithm>
 #include <array>
@@ -183,7 +184,7 @@ proto::McpImportSource resolveShownSource(const McpImportModalState& st) noexcep
   return proto::McpImportSource::Codex;
 }
 
-std::wstring formatDraftProblem(std::string_view code, bool en) {
+std::wstring formatDraftProblem(std::string_view code) {
   struct ProblemCopy { std::string_view code; std::wstring_view zh; std::wstring_view en; };
   static constexpr std::array<ProblemCopy, 11> kProblems{{
       {"name-invalid", L"名称只能包含字母、数字、- 和 _，最多 32 个字符。", L"Use letters, digits, - and _ only, up to 32 characters."},
@@ -199,73 +200,77 @@ std::wstring formatDraftProblem(std::string_view code, bool en) {
       {"name-oauth", L"使用 OAuth 时，名称只能包含小写字母、数字和 -，并以字母开头。", L"With OAuth, the name can contain only lowercase letters, digits, and -, and must start with a letter."},
   }};
   for (const auto& entry : kProblems) {
-    if (entry.code == code) return std::wstring(en ? entry.en : entry.zh);
+    if (entry.code == code) return trFormat(entry.zh, entry.en);
   }
   return utf::utf8ToWide(code);
 }
 
-std::wstring formatBlockReason(const proto::McpImportBlock& block, bool en) {
+std::wstring formatBlockReason(const proto::McpImportBlock& block) {
   const std::wstring detail = utf::utf8ToWide(block.detail);
-  if (block.kind == "app-entry") return en ? L"The Codex app provides this server, and it runs only in Codex." : L"由 Codex 应用提供，只能在 Codex 中运行";
-  if (block.kind == "template") return en ? L"It contains a ${…} expression that DSH can’t keep." : L"含有 DSH 无法保留的 ${…} 表达式";
-  if (block.kind == "directory") return en ? L"Its project folder no longer exists." : L"所属的项目目录已不存在";
-  if (block.kind == "transport") return en ? (L"The " + detail + L" connection type isn’t supported.") : (L"不支持 " + detail + L" 连接方式");
-  if (block.kind == "environment") return en ? (L"It runs in the environment " + detail + L", not directly on this computer.") : (L"在环境 " + detail + L" 中运行，而不是直接在这台电脑上运行");
-  if (block.kind == "entry") return en ? (L"The " + detail + L" setting is missing or can’t be used.") : (L"配置项 " + detail + L" 缺失或无法使用");
-  if (block.kind == "name-taken") return en ? (L"Its name conflicts with the existing server “" + detail + L"”.") : (L"名称与已有的服务器“" + detail + L"”冲突");
+  if (block.kind == "app-entry") return trFormat(L"由 Codex 应用提供，只能在 Codex 中运行", L"The Codex app provides this server, and it runs only in Codex.");
+  if (block.kind == "template") return trFormat(L"含有 DSH 无法保留的 ${…} 表达式", L"It contains a ${…} expression that DSH can’t keep.");
+  if (block.kind == "directory") return trFormat(L"所属的项目目录已不存在", L"Its project folder no longer exists.");
+  if (block.kind == "transport") return trFormat(L"不支持 {detail} 连接方式", L"The {detail} connection type isn’t supported.", {{L"detail", detail}});
+  if (block.kind == "environment") return trFormat(L"在环境 {detail} 中运行，而不是直接在这台电脑上运行", L"It runs in the environment {detail}, not directly on this computer.", {{L"detail", detail}});
+  if (block.kind == "entry") return trFormat(L"配置项 {detail} 缺失或无法使用", L"The {detail} setting is missing or can’t be used.", {{L"detail", detail}});
+  if (block.kind == "name-taken") return trFormat(L"名称与已有的服务器“{detail}”冲突", L"Its name conflicts with the existing server “{detail}”.", {{L"detail", detail}});
   if (block.kind == "draft") {
-    std::wstring out = en ? L"DSH doesn’t accept this configuration:" : L"DSH 不接受这项配置：";
-    for (const auto& code : block.draft_problems) { out.push_back(L'\n'); out += formatDraftProblem(code, en); }
+    std::wstring out = trFormat(L"DSH 不接受这项配置：", L"DSH doesn’t accept this configuration:");
+    for (const auto& code : block.draft_problems) { out.push_back(L'\n'); out += formatDraftProblem(code); }
     return out;
   }
   return detail;
 }
 
-std::vector<RowTag> buildRowTags(const proto::McpImportPreviewItem& item, bool clash, bool en) {
+std::vector<RowTag> buildRowTags(const proto::McpImportPreviewItem& item, bool clash) {
   if (item.blocked.has_value()) {
     const std::wstring label = (item.blocked->kind == "name-taken")
-                                   ? (en ? L"Name taken" : L"名称冲突")
-                                   : (en ? L"Can’t import" : L"无法导入");
-    return {{"blocked", label, formatBlockReason(*item.blocked, en)}};
+                                   ? trFormat(L"名称冲突", L"Name taken")
+                                   : trFormat(L"无法导入", L"Can’t import");
+    return {{"blocked", label, formatBlockReason(*item.blocked)}};
   }
   std::vector<RowTag> tags;
   if (item.in_source_disabled) {
-    tags.push_back({"disabled", en ? L"Disabled" : L"已停用",
-                    en ? L"Disabled in its source tool. Importing enables it." : L"在原工具中已停用，导入后会启用"});
+    tags.push_back({"disabled", trFormat(L"已停用", L"Disabled"),
+                    trFormat(L"在原工具中已停用，导入后会启用", L"Disabled in its source tool. Importing enables it.")});
   }
   if (clash) {
-    tags.push_back({"same-name", en ? L"Same name" : L"同名",
-                    en ? L"Another entry has the same name. Only one of them can be imported." : L"有同名条目，只能导入其中一个"});
+    tags.push_back({"same-name", trFormat(L"同名", L"Same name"),
+                    trFormat(L"有同名条目，只能导入其中一个", L"Another entry has the same name. Only one of them can be imported.")});
   }
   return tags;
 }
 
-OutcomeVisual formatOutcome(const plugin::McpImportItemOutcome& outcome, bool en, const DshPalette& pal) {
+OutcomeVisual formatOutcome(const plugin::McpImportItemOutcome& outcome, const DshPalette& pal) {
   switch (outcome.status) {
     case plugin::McpImportItemOutcomeStatus::Imported:
-      return {SessionDotState::Done, pal.success, en ? L"Imported." : L"已导入"};
+      return {SessionDotState::Done, pal.success, trFormat(L"已导入", L"Imported.")};
     case plugin::McpImportItemOutcomeStatus::Skipped:
       return {SessionDotState::Idle, pal.text_tertiary,
-              en ? L"Not imported: the entry changed or can no longer be imported." : L"未导入：这个条目已变化，或已无法导入"};
+              trFormat(L"未导入：这个条目已变化，或已无法导入", L"Not imported: the entry changed or can no longer be imported.")};
     case plugin::McpImportItemOutcomeStatus::Failed: {
       const std::wstring msg = utf::utf8ToWide(outcome.message);
-      return {SessionDotState::Error, pal.danger, en ? (L"Didn’t finish: " + msg) : (L"未完成：" + msg)};
+      return {SessionDotState::Error, pal.danger,
+              trFormat(L"未完成：{message}", L"Didn’t finish: {message}", {{L"message", msg}})};
     }
   }
   return {SessionDotState::Idle, pal.text_tertiary, {}};
 }
 
-std::wstring formatFileStateMessage(const proto::McpImportSourceScan& source, bool en) {
+std::wstring formatFileStateMessage(const proto::McpImportSourceScan& source) {
   const std::wstring path = source.config_path.wstring();
   switch (source.state) {
-    case proto::McpImportFileState::Missing: return en ? (L"Couldn’t find " + path + L".") : (L"没有找到 " + path);
-    case proto::McpImportFileState::UnreadableAccess: return en ? (L"Couldn’t read " + path + L".") : (L"无法读取 " + path);
-    case proto::McpImportFileState::UnreadableSyntax: return en ? (L"Couldn’t parse " + path + L".") : (L"无法解析 " + path);
+    case proto::McpImportFileState::Missing:
+      return trFormat(L"没有找到 {path}", L"Couldn’t find {path}.", {{L"path", path}});
+    case proto::McpImportFileState::UnreadableAccess:
+      return trFormat(L"无法读取 {path}", L"Couldn’t read {path}.", {{L"path", path}});
+    case proto::McpImportFileState::UnreadableSyntax:
+      return trFormat(L"无法解析 {path}", L"Couldn’t parse {path}.", {{L"path", path}});
     case proto::McpImportFileState::Read:
       if (source.held_count > 0) {
-        return en ? L"Every MCP server here is already imported." : L"这里的 MCP 服务器都已导入";
+        return trFormat(L"这里的 MCP 服务器都已导入", L"Every MCP server here is already imported.");
       }
-      return en ? L"No MCP servers." : L"没有 MCP 服务器";
+      return trFormat(L"没有 MCP 服务器", L"No MCP servers.");
   }
   return {};
 }
@@ -499,13 +504,12 @@ void renderPreviewServerRows(const std::vector<const proto::McpImportPreviewItem
                              const std::shared_ptr<McpImportModalState>& st,
                              const std::shared_ptr<AppController>& ctrl,
                              const PreviewView& view, const DshPalette& pal) {
-  const bool en = ctrl->isEnglish();
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
     for (const auto* item_ptr : items) {
       const auto& item = *item_ptr;
       const bool checked = st->picked_ids.contains(item.id);
       const bool clash = item.importable() && view.clashes.contains(normalizedServerKey(item.name));
-      const auto tags = buildRowTags(item, clash, en);
+      const auto tags = buildRowTags(item, clash);
       const std::wstring name_w = utf::utf8ToWide(item.name);
 
       el::ui::Key(fnv1a64("row:" + item.id), [&]() {
@@ -535,7 +539,6 @@ void renderSourcePanel(const proto::McpImportSourceScan& source, bool hidden, bo
                        const std::shared_ptr<McpImportModalState>& st,
                        const std::shared_ptr<AppController>& ctrl,
                        const PreviewView& view, const DshPalette& pal, float panel_max_h) {
-  const bool en = ctrl->isEnglish();
   const std::string panel_key = std::string("import_panel:") + std::string(proto::mcpImportSourceName(source.source));
 
   el::ui::Key(fnv1a64(panel_key), [&]() {
@@ -563,7 +566,7 @@ void renderSourcePanel(const proto::McpImportSourceScan& source, bool hidden, bo
         el::Mod().fillMaxWidth().maxSize(9999.f, panel_max_h).padding(4.f, 4.f, 8.f, 4.f).opacity(hidden ? 0.f : 1.f),
         [&]() {
           if (source.state != proto::McpImportFileState::Read || source.items.empty()) {
-            renderModalText(formatFileStateMessage(source, en), 13.f, 18.f, 400,
+            renderModalText(formatFileStateMessage(source), 13.f, 18.f, 400,
                             el::Tk::kColorTextPlaceholder, el::Mod().fillMaxWidth());
             return;
           }
@@ -577,7 +580,7 @@ void renderSourcePanel(const proto::McpImportSourceScan& source, bool hidden, bo
                 } else {
                   const std::wstring folder_w = utf::utf8ToWide(folderOfPath(grp.project_scope));
                   el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
-                    renderModalText(en ? (L"Project " + folder_w) : (L"项目 " + folder_w),
+                    renderModalText(trFormat(L"项目 {project}", L"Project {project}", {{L"project", folder_w}}),
                                     13.f, 18.f, 500, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth());
                     renderPreviewServerRows(grp.items, hidden, modal_open, dismiss_epoch, st, ctrl, view, pal);
                   });
@@ -589,7 +592,7 @@ void renderSourcePanel(const proto::McpImportSourceScan& source, bool hidden, bo
   });
 }
 
-void renderDoneResults(const McpImportModalState& st, bool en, const DshPalette& pal) {
+void renderDoneResults(const McpImportModalState& st, const DshPalette& pal) {
   std::unordered_map<std::string_view, const plugin::McpImportItemOutcome*> by_id;
   by_id.reserve(st.results.size());
   for (const auto& r : st.results) by_id.emplace(r.id, &r);
@@ -598,7 +601,7 @@ void renderDoneResults(const McpImportModalState& st, bool en, const DshPalette&
     forEachScannedItem(st.scan, [&](const proto::McpImportPreviewItem& item) {
       auto it = by_id.find(item.id);
       if (it == by_id.end()) return;
-      const OutcomeVisual ov = formatOutcome(*it->second, en, pal);
+      const OutcomeVisual ov = formatOutcome(*it->second, pal);
       const std::wstring name_w = utf::utf8ToWide(item.name);
 
       el::ui::Key(fnv1a64("res:" + item.id), [&]() {
@@ -626,19 +629,19 @@ RiskConfirmModalProps buildRiskConfirmProps(const std::shared_ptr<AppController>
   props.busy = st->importing;
   if (!props.open) return props;
 
-  const bool en = ctrl->isEnglish();
   const bool single_cmd = (view.stdio_commands.size() == 1);
   std::wstring joined_cmds;
-  const std::wstring_view sep = en ? L"”, “" : L"”、“";
+  const std::wstring sep = trFormat(L"”、“", L"”, “");
   for (size_t i = 0; i < view.stdio_commands.size(); ++i) {
     if (i > 0) joined_cmds.append(sep);
     joined_cmds += utf::utf8ToWide(view.stdio_commands[i]);
   }
   props.title = std::wstring(single_cmd ? ctrl->tr(L"运行本地命令？", L"Run a local command?")
                                         : ctrl->tr(L"运行本地命令？", L"Run local commands?"));
-  props.body = en ? (L"After import, DSH runs “" + joined_cmds +
-                     L"” on this computer with your user permissions, outside the sandbox. Import only commands you trust.")
-                  : (L"导入后，DSH 会以你的用户权限在本机运行“" + joined_cmds + L"”，不经过沙箱。只导入你信任的命令。");
+  props.body = trFormat(
+      L"导入后，DSH 会以你的用户权限在本机运行“{commands}”，不经过沙箱。只导入你信任的命令。",
+      L"After import, DSH runs “{commands}” on this computer with your user permissions, outside the sandbox. Import only commands you trust.",
+      {{L"commands", joined_cmds}});
   props.acknowledge_label = std::wstring(
       single_cmd ? ctrl->tr(L"我了解这个命令会以我的权限运行", L"I understand this command runs with my permissions")
                  : ctrl->tr(L"我了解这些命令会以我的权限运行", L"I understand these commands run with my permissions"));
@@ -667,7 +670,6 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
                           std::function<void()> on_close,
                           std::function<void(bool)> on_importing_changed) {
   if (!ctrl) return;
-  const bool en = ctrl->isEnglish();
 
   el::ui::Key(0x4D4350494D50ULL, [&]() {
     auto st = el::ui::UseMemo<std::shared_ptr<McpImportModalState>>(
@@ -743,7 +745,9 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
               el::ui::Key(fnv1a64("phase:failed"), [&]() {
                 const std::wstring msg = utf::utf8ToWide(st->scan_error);
                 el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                  renderModalText(en ? (L"Couldn’t list the servers to import: " + msg) : (L"未能列出可导入的服务器：" + msg),
+                  renderModalText(trFormat(L"未能列出可导入的服务器：{message}",
+                                           L"Couldn’t list the servers to import: {message}",
+                                           {{L"message", msg}}),
                                   13.f, 18.f, 400, el::Tk::kColorDanger, el::Mod().growWeight(1.f));
                   (void)renderModalButton(pal, ModalBtnVariant::GhostSm, ctrl->tr(L"重试", L"Retry"), false,
                                           [st, ctrl, conn, on_importing_changed, open]() {
@@ -772,7 +776,8 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
                   }
                   if (!st->import_failure.empty()) {
                     const std::wstring fail_w = utf::utf8ToWide(st->import_failure);
-                    renderModalText(en ? (L"The import didn’t go through: " + fail_w) : (L"导入未完成：" + fail_w),
+                    renderModalText(trFormat(L"导入未完成：{message}", L"The import didn’t go through: {message}",
+                                             {{L"message", fail_w}}),
                                     13.f, 18.f, 400, el::Tk::kColorDanger, el::Mod().fillMaxWidth());
                   }
 
@@ -814,7 +819,7 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
               break;
 
             case ImportModalPhase::Done:
-              el::ui::Key(fnv1a64("phase:done"), [&]() { renderDoneResults(*st, en, pal); });
+              el::ui::Key(fnv1a64("phase:done"), [&]() { renderDoneResults(*st, pal); });
               break;
           }
         },
@@ -823,8 +828,8 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
           el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
             if (st->phase == ImportModalPhase::Preview && has_importable) {
               const std::wstring picked_lbl =
-                  en ? (std::to_wstring(view.picks.size()) + L" selected")
-                     : (L"已选 " + std::to_wstring(view.picks.size()) + L" 个");
+                  trFormat(L"已选 {count} 个", L"{count} selected",
+                           {{L"count", std::to_wstring(view.picks.size())}});
               renderModalText(picked_lbl, 13.f, 20.f, 400, el::Tk::kColorTextSecondary, {}, true);
             }
             el::ui::Box(el::Mod().growWeight(1.f));

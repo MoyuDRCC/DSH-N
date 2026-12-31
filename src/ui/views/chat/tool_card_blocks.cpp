@@ -325,26 +325,26 @@ std::optional<SubCallActivity> sharedSubCallActivity(const std::vector<ToolSubCa
   return shared;
 }
 
-std::wstring_view localizeSubCallActivity(SubCallActivity act, bool english) {
+std::wstring localizeSubCallActivity(SubCallActivity act, bool english, const TrFn& tr) {
   switch (act) {
-    case SubCallActivity::Read:         return english ? L"Read file" : L"读取文件";
-    case SubCallActivity::Search:       return english ? L"Find text" : L"查找文本";
-    case SubCallActivity::Edit:         return english ? L"Edit file" : L"编辑文件";
-    case SubCallActivity::Commands:     return english ? L"Run command" : L"运行命令";
-    case SubCallActivity::Web:          return english ? L"Web" : L"联网";
-    case SubCallActivity::Agents:       return english ? L"Subagent" : L"子智能体";
-    case SubCallActivity::Plan:         return english ? L"Plan" : L"计划";
-    case SubCallActivity::Questions:    return english ? L"Ask question" : L"提问";
-    case SubCallActivity::Tasks:        return english ? L"Manage tasks" : L"管理任务";
-    case SubCallActivity::Sessions:     return english ? L"Read session" : L"读取会话";
-    case SubCallActivity::Computer:     return english ? L"Computer use" : L"操作电脑";
-    case SubCallActivity::Browser:      return english ? L"Browser use" : L"操作浏览器";
-    case SubCallActivity::Messages:     return english ? L"Message" : L"消息";
-    case SubCallActivity::Skills:       return english ? L"Load skill" : L"加载技能";
-    case SubCallActivity::Deliverables: return english ? L"Present file" : L"交付文件";
-    case SubCallActivity::Plugins:      return english ? L"Manage plugin" : L"管理插件";
+    case SubCallActivity::Read:         return trText(tr, english, L"读取文件", L"Read file");
+    case SubCallActivity::Search:       return trText(tr, english, L"查找文本", L"Find text");
+    case SubCallActivity::Edit:         return trText(tr, english, L"编辑文件", L"Edit file");
+    case SubCallActivity::Commands:     return trText(tr, english, L"运行命令", L"Run command");
+    case SubCallActivity::Web:          return trText(tr, english, L"联网", L"Web");
+    case SubCallActivity::Agents:       return trText(tr, english, L"子智能体", L"Subagent");
+    case SubCallActivity::Plan:         return trText(tr, english, L"计划", L"Plan");
+    case SubCallActivity::Questions:    return trText(tr, english, L"提问", L"Ask question");
+    case SubCallActivity::Tasks:        return trText(tr, english, L"管理任务", L"Manage tasks");
+    case SubCallActivity::Sessions:     return trText(tr, english, L"读取会话", L"Read session");
+    case SubCallActivity::Computer:     return trText(tr, english, L"操作电脑", L"Computer use");
+    case SubCallActivity::Browser:      return trText(tr, english, L"操作浏览器", L"Browser use");
+    case SubCallActivity::Messages:     return trText(tr, english, L"消息", L"Message");
+    case SubCallActivity::Skills:       return trText(tr, english, L"加载技能", L"Load skill");
+    case SubCallActivity::Deliverables: return trText(tr, english, L"交付文件", L"Present file");
+    case SubCallActivity::Plugins:      return trText(tr, english, L"管理插件", L"Manage plugin");
   }
-  return english ? L"Tool call" : L"工具调用";
+  return trText(tr, english, L"工具调用", L"Tool call");
 }
 
 void renderSubCallActivityIcon(SubCallActivity act, float size, el::Color color) {
@@ -368,26 +368,28 @@ void renderSubCallActivityIcon(SubCallActivity act, float size, el::Color color)
   }
 }
 
-std::wstring_view localizeSubCallTitle(std::wstring_view wire_name, bool english) {
-  if (wire_name == L"read") return english ? L"Read" : L"读取";
-  if (wire_name == L"read_image") return english ? L"Read image" : L"读取图片";
-  if (wire_name == L"grep") return english ? L"Grep" : L"搜索文件内容";
-  if (wire_name == L"glob") return english ? L"Glob" : L"查找文件";
-  if (wire_name == L"write") return english ? L"Write" : L"写入";
-  if (wire_name == L"edit" || wire_name == L"apply_patch") return english ? L"Edit" : L"编辑";
+std::wstring localizeSubCallTitle(std::wstring_view wire_name, bool english, const TrFn& tr) {
+  if (wire_name == L"read") return trText(tr, english, L"读取", L"Read");
+  if (wire_name == L"read_image") return trText(tr, english, L"读取图片", L"Read image");
+  if (wire_name == L"grep") return trText(tr, english, L"搜索文件内容", L"Grep");
+  if (wire_name == L"glob") return trText(tr, english, L"查找文件", L"Glob");
+  if (wire_name == L"write") return trText(tr, english, L"写入", L"Write");
+  if (wire_name == L"edit" || wire_name == L"apply_patch") return trText(tr, english, L"编辑", L"Edit");
   if (wire_name == L"bash" || wire_name == L"pwsh" || wire_name == L"powershell" ||
       wire_name == L"exec_command" || wire_name == L"run_shell") {
-    return english ? L"Bash" : L"运行命令";
+    return trText(tr, english, L"运行命令", L"Bash");
   }
-  if (wire_name == L"web_search") return english ? L"Search" : L"网页搜索";
-  if (wire_name == L"web_fetch") return english ? L"Fetch" : L"网页获取";
-  if (wire_name == L"run_code" || wire_name == L"cua_run_code") return english ? L"Source code" : L"源代码";
-  if (wire_name == L"timeline_tasks") return english ? L"Task progress" : L"任务进度更新";
-  if (wire_name == L"timeline_tree") return english ? L"Task tree" : L"任务树";
-  if (wire_name == L"timeline_pull" || wire_name == L"timeline_read") return english ? L"Read timeline" : L"查看时间线";
-  if (wire_name == L"timeline_reply") return english ? L"Reply annotation" : L"回复批注";
-  if (wire_name == L"todo_write") return english ? L"Update todos" : L"更新待办";
-  return wire_name;
+  if (wire_name == L"web_search") return trText(tr, english, L"网页搜索", L"Search");
+  if (wire_name == L"web_fetch") return trText(tr, english, L"网页获取", L"Fetch");
+  if (wire_name == L"run_code" || wire_name == L"cua_run_code") return trText(tr, english, L"源代码", L"Source code");
+  if (wire_name == L"timeline_tasks") return trText(tr, english, L"任务进度更新", L"Task progress");
+  if (wire_name == L"timeline_tree") return trText(tr, english, L"任务树", L"Task tree");
+  if (wire_name == L"timeline_pull" || wire_name == L"timeline_read") {
+    return trText(tr, english, L"查看时间线", L"Read timeline");
+  }
+  if (wire_name == L"timeline_reply") return trText(tr, english, L"回复批注", L"Reply annotation");
+  if (wire_name == L"todo_write") return trText(tr, english, L"更新待办", L"Update todos");
+  return std::wstring(wire_name);
 }
 
 void renderStatusPillBadge(std::wstring_view text, el::Color dot_col, const DshPalette& pal) {
@@ -423,8 +425,9 @@ void renderStatusPillBadge(std::wstring_view text, el::Color dot_col, const DshP
       });
 }
 
-void renderExitCodeBadge(int exit_code, const DshPalette& pal, bool english) {
-  const std::wstring ec_s = (english ? L"exit code " : L"退出码 ") + std::to_wstring(exit_code);
+void renderExitCodeBadge(int exit_code, const DshPalette& pal, bool english, const TrFn& tr) {
+  const std::wstring ec_s = trTextSub(tr, english, L"退出码 {code}", L"exit code {code}",
+                                       L"{code}", std::to_wstring(exit_code));
   renderStatusPillBadge(ec_s, pal.danger, pal);
 }
 
@@ -503,9 +506,10 @@ void renderReadToolBlock(const std::shared_ptr<AppController>& ctrl,
   const int meta_total_lines = item.tool_total_lines;
   std::wstring window_hdr;
   if (meta_total_lines > 0 && static_cast<size_t>(meta_total_lines) > total) {
-    window_hdr = ctrl->isEnglish()
-                     ? (L"Showing " + std::to_wstring(total) + L" of " + std::to_wstring(meta_total_lines) + L" lines")
-                     : (L"显示 " + std::to_wstring(total) + L" / " + std::to_wstring(meta_total_lines) + L" 行");
+    std::wstring hdr = std::wstring(ctrl->tr(L"显示 {shown} / {total} 行",
+                                              L"Showing {shown} of {total} lines"));
+    hdr = replaceWideToken(std::move(hdr), L"{shown}", std::to_wstring(total));
+    window_hdr = replaceWideToken(std::move(hdr), L"{total}", std::to_wstring(meta_total_lines));
   }
 
   el::ui::Column(
@@ -592,11 +596,11 @@ void renderReadToolBlock(const std::shared_ptr<AppController>& ctrl,
               el::ui::makeClickHandler([expanded_st]() mutable { expanded_st.set(!expanded_st.peek()); }),
               [&]() {
                 const size_t hidden = total - kFoldHead - kFoldTail;
-                const std::wstring btn_lbl =
-                    is_expanded ? std::wstring(ctrl->tr(L"收起代码", L"Collapse"))
-                                : (ctrl->isEnglish()
-                                       ? (L"Show " + std::to_wstring(hidden) + L" hidden lines")
-                                       : (L"展开已折叠的 " + std::to_wstring(hidden) + L" 行"));
+                std::wstring btn_lbl = is_expanded
+                                           ? std::wstring(ctrl->tr(L"收起代码", L"Collapse"))
+                                           : std::wstring(ctrl->tr(L"展开已折叠的 {count} 行",
+                                                                   L"Show {count} hidden lines"));
+                btn_lbl = replaceWideToken(std::move(btn_lbl), L"{count}", std::to_wstring(hidden));
                 el::FontSpec bf = el::Tok::font(el::Tk::kFontBase);
                 bf.size = 11.5f;
                 el::ui::TextProps bp{btn_lbl, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
@@ -612,9 +616,9 @@ void renderReadToolBlock(const std::shared_ptr<AppController>& ctrl,
           } else {
             shown_code = joinRange(0, kFoldHead);
             const size_t hidden = total - kFoldHead - kFoldTail;
-            shown_code += ctrl->isEnglish()
-                              ? (L"\n… " + std::to_wstring(hidden) + L" lines hidden …\n")
-                              : (L"\n… 已折叠 " + std::to_wstring(hidden) + L" 行 …\n");
+            std::wstring fold_note = std::wstring(ctrl->tr(L"\n… 已折叠 {count} 行 …\n",
+                                                              L"\n… {count} lines hidden …\n"));
+            shown_code += replaceWideToken(std::move(fold_note), L"{count}", std::to_wstring(hidden));
             shown_code += joinRange(total - kFoldTail, total);
           }
           el::ui::Key(0x524541441ULL, [&]() {
@@ -781,7 +785,10 @@ void renderBashToolBlock(const std::shared_ptr<AppController>& ctrl,
                 renderStatusPillBadge(ctrl->tr(L"后台运行", L"Background"), pal.accent, pal);
               }
               if (item.has_exit_code && item.exit_code != 0) {
-                renderExitCodeBadge(item.exit_code, pal, ctrl->isEnglish());
+                renderExitCodeBadge(item.exit_code, pal, ctrl->isEnglish(),
+                                    [&ctrl](const wchar_t* zh, const wchar_t* en) {
+                                      return std::wstring(ctrl->tr(zh, en));
+                                    });
               } else if (!item.exit_signal.empty()) {
                 renderStatusPillBadge(std::wstring(ctrl->tr(L"信号 ", L"signal ")) + item.exit_signal, pal.danger, pal);
               } else if (item.null_exit_code) {

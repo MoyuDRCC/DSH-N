@@ -143,6 +143,12 @@ public:
   std::wstring_view tr(const wchar_t* zh, const wchar_t* en) const noexcept {
     return I18nCatalog::shared().translate(zh, en);
   }
+  // 投影层本地化回调：后台投影线程与 UI 共用同一词典解析。
+  TrFn projectionTr() const {
+    return [this](const wchar_t* zh, const wchar_t* en) {
+      return I18nCatalog::shared().translateCopy(zh, en);
+    };
+  }
   bool isSidebarOpen() const noexcept { return sidebar_open_; }
   bool isSidebarSearchOpen() const noexcept { return sidebar_search_open_; }
   bool isDockOpen() const noexcept { return dock_state_.isExpanded(); }
@@ -373,6 +379,11 @@ public:
                                   std::function<void(Result<std::string>)> on_done = {});
   Result<std::string> installPluginFromPath(const std::filesystem::path& src_path,
                                             bool enable_immediately = true);
+  // 本地安装包/目录升级与回滚（对应上游 registry 更新的本地包等价路径）。
+  void updatePluginFromPathAsync(std::filesystem::path src_path,
+                                 std::function<void(Result<plugin::PluginUpdateInfo>)> on_done = {});
+  void rollbackPluginAsync(std::string plugin_id,
+                           std::function<void(Result<plugin::PluginUpdateInfo>)> on_done = {});
   void pickAndInstallLocalBundle();
   void installMarketPluginUi(std::string_view entry_id);
   void uninstallExternalPluginUi(std::string_view plugin_id, bool purge_data = false);
@@ -514,6 +525,7 @@ public:
     std::string step_collapse_timing = "after_turn";
     std::string folded_replies = "all";
     bool english = false;
+    std::string language;
 
     bool operator==(const LiveProjectionPrefs&) const = default;
   };

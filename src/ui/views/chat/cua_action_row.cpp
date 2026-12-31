@@ -507,64 +507,64 @@ DshIcon actionIconOf(CuaActionKind kind) noexcept {
 }
 
 // 动作标签中英双语字典
-std::wstring_view localizeCuaAction(CuaActionKind kind, bool en) noexcept {
+std::wstring localizeCuaAction(CuaActionKind kind, bool en, const TrFn& tr) {
   switch (kind) {
-    case CuaActionKind::Unknown: return en ? L"Computer use" : L"电脑操作";
-    case CuaActionKind::GetCapabilities: return en ? L"Check computer access" : L"检查电脑访问状态";
-    case CuaActionKind::ListApps: return en ? L"List apps" : L"列出应用";
-    case CuaActionKind::FindApps: return en ? L"Search apps" : L"搜索应用";
-    case CuaActionKind::FindAllApps: return en ? L"List all apps" : L"列出所有应用";
-    case CuaActionKind::GetApp: return en ? L"Select app" : L"选择应用";
-    case CuaActionKind::LaunchApp: return en ? L"Launch app" : L"启动应用";
-    case CuaActionKind::Activate: return en ? L"Activate app" : L"激活应用";
-    case CuaActionKind::Show: return en ? L"Show window" : L"显示窗口";
-    case CuaActionKind::ListWindows: return en ? L"List windows" : L"列出窗口";
-    case CuaActionKind::GetState: return en ? L"Read window content" : L"读取窗口内容";
-    case CuaActionKind::GetAppState: return en ? L"Read app content" : L"读取应用内容";
-    case CuaActionKind::GetStateChanges: return en ? L"Read window changes" : L"读取窗口变化";
-    case CuaActionKind::GetAppStateChanges: return en ? L"Read app changes" : L"读取应用变化";
-    case CuaActionKind::ListActions: return en ? L"List element actions" : L"列出元素操作";
-    case CuaActionKind::GetActionSchema: return en ? L"Check action parameters" : L"查看操作参数";
-    case CuaActionKind::PerformAction: return en ? L"Perform action" : L"执行操作";
-    case CuaActionKind::MouseMove: return en ? L"Move pointer" : L"移动指针";
-    case CuaActionKind::Click: return en ? L"Click" : L"点击";
-    case CuaActionKind::DoubleClick: return en ? L"Double-click" : L"双击";
-    case CuaActionKind::RightClick: return en ? L"Right-click" : L"右键点击";
-    case CuaActionKind::MiddleClick: return en ? L"Middle-click" : L"中键点击";
-    case CuaActionKind::RightDoubleClick: return en ? L"Right double-click" : L"右键双击";
-    case CuaActionKind::MiddleDoubleClick: return en ? L"Middle double-click" : L"中键双击";
-    case CuaActionKind::ClickAndHold: return en ? L"Click and hold" : L"点击并按住";
-    case CuaActionKind::DoubleClickAndHold: return en ? L"Double-click and hold" : L"双击并按住";
-    case CuaActionKind::RightClickAndHold: return en ? L"Right-click and hold" : L"右键点击并按住";
-    case CuaActionKind::MiddleClickAndHold: return en ? L"Middle-click and hold" : L"中键点击并按住";
-    case CuaActionKind::RightDoubleClickAndHold: return en ? L"Right double-click and hold" : L"右键双击并按住";
-    case CuaActionKind::MiddleDoubleClickAndHold: return en ? L"Middle double-click and hold" : L"中键双击并按住";
-    case CuaActionKind::MouseDown: return en ? L"Press mouse button" : L"按下鼠标按键";
-    case CuaActionKind::MouseUp: return en ? L"Release mouse button" : L"松开鼠标按键";
-    case CuaActionKind::RightMouseDown: return en ? L"Press right mouse button" : L"按下鼠标右键";
-    case CuaActionKind::RightMouseUp: return en ? L"Release right mouse button" : L"松开鼠标右键";
-    case CuaActionKind::MiddleMouseDown: return en ? L"Press middle mouse button" : L"按下鼠标中键";
-    case CuaActionKind::MiddleMouseUp: return en ? L"Release middle mouse button" : L"松开鼠标中键";
-    case CuaActionKind::Drag: return en ? L"Drag" : L"拖动";
-    case CuaActionKind::RightDrag: return en ? L"Drag with right button" : L"右键拖动";
-    case CuaActionKind::MiddleDrag: return en ? L"Drag with middle button" : L"中键拖动";
-    case CuaActionKind::Scroll: return en ? L"Scroll" : L"滚动";
-    case CuaActionKind::SetValue: return en ? L"Set value" : L"设置值";
-    case CuaActionKind::SelectText: return en ? L"Select text" : L"选中文本";
-    case CuaActionKind::PlaceCursorBefore: return en ? L"Place cursor before" : L"将光标移到文本前";
-    case CuaActionKind::PlaceCursorAfter: return en ? L"Place cursor after" : L"将光标移到文本后";
-    case CuaActionKind::TypeText: return en ? L"Type text" : L"输入文本";
-    case CuaActionKind::Paste: return en ? L"Paste text" : L"粘贴文本";
-    case CuaActionKind::PressKey: return en ? L"Press key" : L"按键";
-    case CuaActionKind::KeyDown: return en ? L"Hold key down" : L"按住按键";
-    case CuaActionKind::KeyUp: return en ? L"Release key" : L"松开按键";
-    case CuaActionKind::ReleaseHeldInputs: return en ? L"Release held inputs" : L"释放按住的输入";
-    case CuaActionKind::Screenshot: return en ? L"Take screenshot" : L"截图";
+    case CuaActionKind::Unknown: return trText(tr, en, L"电脑操作", L"Computer use");
+    case CuaActionKind::GetCapabilities: return trText(tr, en, L"检查电脑访问状态", L"Check computer access");
+    case CuaActionKind::ListApps: return trText(tr, en, L"列出应用", L"List apps");
+    case CuaActionKind::FindApps: return trText(tr, en, L"搜索应用", L"Search apps");
+    case CuaActionKind::FindAllApps: return trText(tr, en, L"列出所有应用", L"List all apps");
+    case CuaActionKind::GetApp: return trText(tr, en, L"选择应用", L"Select app");
+    case CuaActionKind::LaunchApp: return trText(tr, en, L"启动应用", L"Launch app");
+    case CuaActionKind::Activate: return trText(tr, en, L"激活应用", L"Activate app");
+    case CuaActionKind::Show: return trText(tr, en, L"显示窗口", L"Show window");
+    case CuaActionKind::ListWindows: return trText(tr, en, L"列出窗口", L"List windows");
+    case CuaActionKind::GetState: return trText(tr, en, L"读取窗口内容", L"Read window content");
+    case CuaActionKind::GetAppState: return trText(tr, en, L"读取应用内容", L"Read app content");
+    case CuaActionKind::GetStateChanges: return trText(tr, en, L"读取窗口变化", L"Read window changes");
+    case CuaActionKind::GetAppStateChanges: return trText(tr, en, L"读取应用变化", L"Read app changes");
+    case CuaActionKind::ListActions: return trText(tr, en, L"列出元素操作", L"List element actions");
+    case CuaActionKind::GetActionSchema: return trText(tr, en, L"查看操作参数", L"Check action parameters");
+    case CuaActionKind::PerformAction: return trText(tr, en, L"执行操作", L"Perform action");
+    case CuaActionKind::MouseMove: return trText(tr, en, L"移动指针", L"Move pointer");
+    case CuaActionKind::Click: return trText(tr, en, L"点击", L"Click");
+    case CuaActionKind::DoubleClick: return trText(tr, en, L"双击", L"Double-click");
+    case CuaActionKind::RightClick: return trText(tr, en, L"右键点击", L"Right-click");
+    case CuaActionKind::MiddleClick: return trText(tr, en, L"中键点击", L"Middle-click");
+    case CuaActionKind::RightDoubleClick: return trText(tr, en, L"右键双击", L"Right double-click");
+    case CuaActionKind::MiddleDoubleClick: return trText(tr, en, L"中键双击", L"Middle double-click");
+    case CuaActionKind::ClickAndHold: return trText(tr, en, L"点击并按住", L"Click and hold");
+    case CuaActionKind::DoubleClickAndHold: return trText(tr, en, L"双击并按住", L"Double-click and hold");
+    case CuaActionKind::RightClickAndHold: return trText(tr, en, L"右键点击并按住", L"Right-click and hold");
+    case CuaActionKind::MiddleClickAndHold: return trText(tr, en, L"中键点击并按住", L"Middle-click and hold");
+    case CuaActionKind::RightDoubleClickAndHold: return trText(tr, en, L"右键双击并按住", L"Right double-click and hold");
+    case CuaActionKind::MiddleDoubleClickAndHold: return trText(tr, en, L"中键双击并按住", L"Middle double-click and hold");
+    case CuaActionKind::MouseDown: return trText(tr, en, L"按下鼠标按键", L"Press mouse button");
+    case CuaActionKind::MouseUp: return trText(tr, en, L"松开鼠标按键", L"Release mouse button");
+    case CuaActionKind::RightMouseDown: return trText(tr, en, L"按下鼠标右键", L"Press right mouse button");
+    case CuaActionKind::RightMouseUp: return trText(tr, en, L"松开鼠标右键", L"Release right mouse button");
+    case CuaActionKind::MiddleMouseDown: return trText(tr, en, L"按下鼠标中键", L"Press middle mouse button");
+    case CuaActionKind::MiddleMouseUp: return trText(tr, en, L"松开鼠标中键", L"Release middle mouse button");
+    case CuaActionKind::Drag: return trText(tr, en, L"拖动", L"Drag");
+    case CuaActionKind::RightDrag: return trText(tr, en, L"右键拖动", L"Drag with right button");
+    case CuaActionKind::MiddleDrag: return trText(tr, en, L"中键拖动", L"Drag with middle button");
+    case CuaActionKind::Scroll: return trText(tr, en, L"滚动", L"Scroll");
+    case CuaActionKind::SetValue: return trText(tr, en, L"设置值", L"Set value");
+    case CuaActionKind::SelectText: return trText(tr, en, L"选中文本", L"Select text");
+    case CuaActionKind::PlaceCursorBefore: return trText(tr, en, L"将光标移到文本前", L"Place cursor before");
+    case CuaActionKind::PlaceCursorAfter: return trText(tr, en, L"将光标移到文本后", L"Place cursor after");
+    case CuaActionKind::TypeText: return trText(tr, en, L"输入文本", L"Type text");
+    case CuaActionKind::Paste: return trText(tr, en, L"粘贴文本", L"Paste text");
+    case CuaActionKind::PressKey: return trText(tr, en, L"按键", L"Press key");
+    case CuaActionKind::KeyDown: return trText(tr, en, L"按住按键", L"Hold key down");
+    case CuaActionKind::KeyUp: return trText(tr, en, L"松开按键", L"Release key");
+    case CuaActionKind::ReleaseHeldInputs: return trText(tr, en, L"释放按住的输入", L"Release held inputs");
+    case CuaActionKind::Screenshot: return trText(tr, en, L"截图", L"Take screenshot");
   }
-  return en ? L"Computer use" : L"电脑操作";
+  return trText(tr, en, L"电脑操作", L"Computer use");
 }
 
-std::wstring formatScrollAxis(double lines, bool vertical, bool en) {
+std::wstring formatScrollAxis(double lines, bool vertical, bool en, const TrFn& tr) {
   if (lines == 0.0) return {};
   const double abs_v = std::abs(lines);
   std::wstring count;
@@ -578,14 +578,22 @@ std::wstring formatScrollAxis(double lines, bool vertical, bool en) {
   }
   const bool singular = (abs_v == 1.0);
   if (vertical) {
-    if (lines > 0.0) return en ? (L"Up " + count + (singular ? L" line" : L" lines")) : (L"向上 " + count + L" 行");
-    return en ? (L"Down " + count + (singular ? L" line" : L" lines")) : (L"向下 " + count + L" 行");
+    if (lines > 0.0) {
+      return trTextSub(tr, en, L"向上 {count} 行",
+                       singular ? L"Up {count} line" : L"Up {count} lines", L"{count}", count);
+    }
+    return trTextSub(tr, en, L"向下 {count} 行",
+                     singular ? L"Down {count} line" : L"Down {count} lines", L"{count}", count);
   }
-  if (lines > 0.0) return en ? (L"Left " + count + (singular ? L" line" : L" lines")) : (L"向左 " + count + L" 行");
-  return en ? (L"Right " + count + (singular ? L" line" : L" lines")) : (L"向右 " + count + L" 行");
+  if (lines > 0.0) {
+    return trTextSub(tr, en, L"向左 {count} 行",
+                     singular ? L"Left {count} line" : L"Left {count} lines", L"{count}", count);
+  }
+  return trTextSub(tr, en, L"向右 {count} 行",
+                   singular ? L"Right {count} line" : L"Right {count} lines", L"{count}", count);
 }
 
-std::wstring formatDetailText(const CuaActionDetail& detail, CuaKeyPlatform plat, bool en) {
+std::wstring formatDetailText(const CuaActionDetail& detail, CuaKeyPlatform plat, bool en, const TrFn& tr) {
   switch (detail.type) {
     case CuaDetailType::None:
       return {};
@@ -596,11 +604,13 @@ std::wstring formatDetailText(const CuaActionDetail& detail, CuaKeyPlatform plat
     case CuaDetailType::Keys:
       return utf::utf8ToWide(formatKeyChord(detail.modifiers, detail.key, plat));
     case CuaDetailType::Scroll: {
-      const std::wstring v = formatScrollAxis(detail.scroll_y, true, en);
-      const std::wstring h = formatScrollAxis(detail.scroll_x, false, en);
+      const std::wstring v = formatScrollAxis(detail.scroll_y, true, en, tr);
+      const std::wstring h = formatScrollAxis(detail.scroll_x, false, en, tr);
       if (v.empty()) return h;
       if (h.empty()) return v;
-      return v + (en ? L", " : L"，") + h;
+      std::wstring pair = trText(tr, en, L"{first}，{second}", L"{first}, {second}");
+      pair = replaceWideToken(std::move(pair), L"{first}", v);
+      return replaceWideToken(std::move(pair), L"{second}", h);
     }
   }
   return {};
@@ -631,12 +641,13 @@ void renderSepDot(const DshPalette& pal) {
 }  // namespace
 
 void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
-                         const ChatDisplayItem& item,
-                         const DshPalette& pal,
-                         float body_fs,
-                         float secondary_fs,
-                         std::function<void()> on_toggle_collapse) {
+                        const ChatDisplayItem& item,
+                        const DshPalette& pal,
+                        float body_fs,
+                        float secondary_fs,
+                        std::function<void()> on_toggle_collapse) {
   const bool en = ctrl->isEnglish();
+  const TrFn tr = [&ctrl](const wchar_t* zh, const wchar_t* en_s) { return std::wstring(ctrl->tr(zh, en_s)); };
   const float delta = body_fs - 14.f;
   const float row_lh = 24.f + delta;
   auto scope_hover = el::ui::UseState(false);
@@ -675,8 +686,8 @@ void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
   const DshIcon icon = actionIconOf(model.kind);
   const std::wstring title =
       (model.kind == CuaActionKind::Unknown)
-          ? std::wstring(localizeCuaAction(CuaActionKind::Unknown, en))
-          : formatModifiedLabel(model.modifiers, localizeCuaAction(model.kind, en), plat);
+          ? localizeCuaAction(CuaActionKind::Unknown, en, tr)
+          : formatModifiedLabel(model.modifiers, localizeCuaAction(model.kind, en, tr), plat);
 
   const bool running = !item.tool_done && !item.interrupted && ctrl->isAgentRunning();
   const bool preparing = running && item.tool_args_utf8.empty() && item.tool_output_utf8.empty();
@@ -686,17 +697,18 @@ void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
   const bool open = is_open && expandable;
 
   // 失败/中断态仅替换摘要文本与色阶，图标与标题保持不变
-  std::wstring summary = formatDetailText(model.detail, plat, en);
+  std::wstring summary = formatDetailText(model.detail, plat, en, tr);
   el::TokenId summary_tok = (hot && expandable) ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPlaceholder;
   if (item.interrupted) {
-    summary = en ? L"Stopped" : L"已停止";
+    summary = trText(tr, en, L"已停止", L"Stopped");
     summary_tok = warnLabelToken();
   } else if (item.is_error) {
     const std::wstring reason = !item.tool_error_summary.empty()
                                     ? item.tool_error_summary
                                     : firstLineW(utf::utf8ToWide(item.tool_output_utf8));
-    summary = reason.empty() ? (en ? L"Failed" : L"失败")
-                             : ((en ? L"Failed: " : L"失败：") + reason);
+    summary = reason.empty() ? trText(tr, en, L"失败", L"Failed")
+                             : trTextSub(tr, en, L"失败：{message}", L"Failed: {message}",
+                                         L"{message}", reason);
     summary_tok = el::Tk::kColorDanger;
   }
 

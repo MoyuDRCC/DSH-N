@@ -34,8 +34,8 @@ constexpr uint64_t fnv1a64Ext(std::string_view s) noexcept {
   return h;
 }
 
-constexpr std::wstring_view trExt(bool en, std::wstring_view zh, std::wstring_view en_s) noexcept {
-  return en ? en_s : zh;
+std::wstring_view trExt(bool /*en*/, std::wstring_view zh, std::wstring_view en_s) {
+  return I18nCatalog::shared().translate(zh.data(), en_s.data());
 }
 
 // 桌面宿主反向能力桥：供外部插件通过 dsh/host/* JSON-RPC 调用原生窗口、弹窗、工作区与会话动作
@@ -84,7 +84,7 @@ public:
       el::ui::FileDialogOptions opt;
       opt.mode = el::ui::FileDialogMode::SaveFile;
       opt.multiple = false;
-      opt.title = b.isEnglish() ? L"Save File" : L"保存文件";
+      opt.title = std::wstring(I18nCatalog::shared().translate(L"保存文件", L"Save File"));
       opt.defaultName = def_w;
       const std::string ws = b.activeWorkspaceUtf8();
       if (!ws.empty() && !ws.starts_with("ssh://")) opt.initialDir = utf::utf8ToWide(ws);
@@ -589,7 +589,7 @@ void UiPluginHost::initExternalPluginSupport() {
   auto reg = mgr_->services().get<plugin::ExternalPluginUiRegistry>();
   if (reg) {
     ui_gateway_ = std::make_unique<PluginUiGateway>(reg, mgr_->hostServices().bus);
-    ui_gateway_->updateUiContext(dshPalette(bridge_.isDarkTheme()), bridge_.isDarkTheme(), bridge_.isEnglish());
+    ui_gateway_->updateUiContext(dshPalette(bridge_.isDarkTheme()), bridge_.isDarkTheme(), currentUiLanguageCode());
   }
 
   auto guard = alive_guard_;
@@ -719,8 +719,8 @@ void UiPluginHost::openExternalOverlay(std::string_view plugin_id, std::string_v
   auto entry = reg->findByOverlay(plugin_id, overlay_id, &decl);
   if (!entry) return;
   if (!ui_gateway_->ensureStarted()) return;
-  ui_gateway_->updateUiContext(dshPalette(bridge_.isDarkTheme()), bridge_.isDarkTheme(), bridge_.isEnglish());
-  const std::wstring title = utf::utf8ToWide(bridge_.isEnglish() ? decl.title_en : decl.title_zh);
+  ui_gateway_->updateUiContext(dshPalette(bridge_.isDarkTheme()), bridge_.isDarkTheme(), currentUiLanguageCode());
+  const std::wstring title = translateUtf8Pair(decl.title_zh, decl.title_en);
   const std::string url = ui_gateway_->pageUrl(entry->plugin_id, decl.entry);
   modal_host_->openWebOverlay(entry->plugin_id, decl.overlay_id, title, url, decl.width, decl.height);
 }
@@ -736,9 +736,10 @@ void UiPluginHost::releaseExternalWebViewsForPlugin(std::string_view plugin_id) 
 void UiPluginHost::notifyUiContextChanged() {
   const bool dark = bridge_.isDarkTheme();
   const bool en = bridge_.isEnglish();
+  const std::string lang = currentUiLanguageCode();
   {
     std::scoped_lock lk(surface_mu_);
-    if (surface_broker_) surface_broker_->setLocale(en ? "en" : "zh");
+    if (surface_broker_) surface_broker_->setLocale(lang);
     if (surface_) surface_->setTheme(dark ? "dark" : "light");
     if (settings_surface_) settings_surface_->setTheme(dark ? "dark" : "light");
     for (auto& [key, seat] : seat_surfaces_) {
@@ -749,7 +750,7 @@ void UiPluginHost::notifyUiContextChanged() {
   refreshSurfaceSlots();
   if (external_host_actions_) external_host_actions_->notifyUiContextChanged();
   if (ui_gateway_) {
-    ui_gateway_->updateUiContext(dshPalette(dark), dark, en);
+    ui_gateway_->updateUiContext(dshPalette(dark), dark, lang);
   }
   if (mgr_ && mgr_->hostServices().bus) {
     mgr_->hostServices().bus->publish(plugin::PluginUiContextChangedEvent{dark, en});
@@ -803,7 +804,7 @@ void UiPluginHost::renderPluginMainPage(std::string_view page_id,
 
   const bool en = bridge_.isEnglish();
   const auto info = mgr_->getPluginInfo(entry->plugin_id);
-  const std::wstring title_w = utf::utf8ToWide(en ? decl.title_en : decl.title_zh);
+  const std::wstring title_w = translateUtf8Pair(decl.title_zh, decl.title_en);
   const std::string icon_svg = !decl.icon_svg.empty() ? decl.icon_svg : (info ? info->manifest.icon : std::string{});
 
   std::shared_ptr<el::ui::WebViewController> wv_ctrl;
@@ -870,7 +871,7 @@ void UiPluginHost::renderPluginMainPage(std::string_view page_id,
           renderExternalPluginErrorView(entry->plugin_id, started.error().message, en, pal, bridge_);
           return;
         }
-        ui_gateway_->updateUiContext(pal, bridge_.isDarkTheme(), en);
+        ui_gateway_->updateUiContext(pal, bridge_.isDarkTheme(), currentUiLanguageCode());
 
         const std::wstring url_w = utf::utf8ToWide(ui_gateway_->pageUrl(entry->plugin_id, decl.entry));
         el::ui::Key(fnv1a64Ext("ext_nav_wv:" + entry->plugin_id + ":" + decl.page_id), [&]() {
@@ -920,7 +921,7 @@ bool UiPluginHost::renderExternalDockTab(std::wstring_view tab_kind, const DshPa
     renderExternalPluginErrorView(entry->plugin_id, started.error().message, en, pal, bridge_);
     return true;
   }
-  ui_gateway_->updateUiContext(pal, bridge_.isDarkTheme(), en);
+  ui_gateway_->updateUiContext(pal, bridge_.isDarkTheme(), currentUiLanguageCode());
 
   std::shared_ptr<el::ui::WebViewController> wv_ctrl;
   {

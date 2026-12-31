@@ -183,6 +183,7 @@ void I18nCatalog::rebuildBuiltinPhrases() {
 }
 
 void I18nCatalog::configure(const std::filesystem::path& dsh_home, std::string_view lang_code) {
+  std::unique_lock lock(mu_);
   if (!dsh_home.empty()) dsh_home_ = dsh_home;
   active_lang_ = isSafeLocaleToken(lang_code) ? std::string(lang_code) : std::string("zh-CN");
   const std::string pfx = normalizeLangPrefix(active_lang_);
@@ -217,7 +218,22 @@ void I18nCatalog::configure(const std::filesystem::path& dsh_home, std::string_v
   }
 }
 
+std::string I18nCatalog::activeLangCopy() const {
+  std::shared_lock lock(mu_);
+  return active_lang_;
+}
+
 std::wstring_view I18nCatalog::translate(const wchar_t* zh, const wchar_t* en) const {
+  std::shared_lock lock(mu_);
+  return translateUnlocked(zh, en);
+}
+
+std::wstring I18nCatalog::translateCopy(const wchar_t* zh, const wchar_t* en) const {
+  std::shared_lock lock(mu_);
+  return std::wstring(translateUnlocked(zh, en));
+}
+
+std::wstring_view I18nCatalog::translateUnlocked(const wchar_t* zh, const wchar_t* en) const {
   const std::wstring_view en_sv(en);
   // 外部 JSON 始终具有最高优先级（zh / en 也生效）。
   if (auto it = external_overrides_.find(en_sv); it != external_overrides_.end()) return it->second;
@@ -251,6 +267,7 @@ std::wstring_view I18nCatalog::translate(const wchar_t* zh, const wchar_t* en) c
 }
 
 std::wstring I18nCatalog::translateKey(std::string_view ns, std::string_view key) const {
+  std::shared_lock lock(mu_);
   // 查找顺序：当前语种 → en 回退链查请求命名空间，再重复查 common，最后显示 key 本身。
   std::vector<const Rc4Dictionary*> chain;
   if (!builtin_lang_.empty()) {
@@ -277,7 +294,7 @@ std::wstring translateUtf8Pair(const std::string& zh, const std::string& en) {
   const std::wstring we = utf::utf8ToWide(en);
   const wchar_t* z = wz.empty() ? we.c_str() : wz.c_str();
   const wchar_t* e = we.empty() ? wz.c_str() : we.c_str();
-  return std::wstring(I18nCatalog::shared().translate(z, e));
+  return I18nCatalog::shared().translateCopy(z, e);
 }
 
 }  // namespace dsh::ui

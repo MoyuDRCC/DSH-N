@@ -54,8 +54,9 @@ struct BrowserActionDisplay {
 };
 
 BrowserActionDisplay buildBrowserActionDisplay(std::wstring_view tool_name,
-                                               const std::string& args_utf8,
-                                               bool en) {
+                                              const std::string& args_utf8,
+                                              bool en,
+                                              const TrFn& tr) {
   BrowserActionDisplay out;
   nlohmann::json a = nlohmann::json::object();
   if (!args_utf8.empty()) {
@@ -74,11 +75,11 @@ BrowserActionDisplay buildBrowserActionDisplay(std::wstring_view tool_name,
 
   if (tool_name == L"browser_navigate") {
     out.icon = DshIcon::GlobeBrowser;
-    out.title = en ? L"Open page" : L"打开网页";
+    out.title = trText(tr, en, L"打开网页", L"Open page");
     out.summary = utf::utf8ToWide(hostOrUrl(safeJsonStr(a, "url")));
   } else if (tool_name == L"browser_set_viewport") {
     out.icon = DshIcon::Monitor;
-    out.title = en ? L"Set viewport" : L"切换视口";
+    out.title = trText(tr, en, L"切换视口", L"Set viewport");
     std::string vp = safeJsonStr(a, "preset");
     if (vp.empty() && a.contains("viewport") && a["viewport"].is_string()) {
       vp = a["viewport"].get<std::string>();
@@ -91,20 +92,20 @@ BrowserActionDisplay buildBrowserActionDisplay(std::wstring_view tool_name,
     out.summary = utf::utf8ToWide(vp);
   } else if (tool_name == L"browser_snapshot") {
     out.icon = DshIcon::Eye;
-    out.title = en ? L"Read page" : L"读取页面结构";
+    out.title = trText(tr, en, L"读取页面结构", L"Read page");
   } else if (tool_name == L"browser_click") {
     out.icon = DshIcon::CursorPointer;
     const bool dbl = safeJsonBool(a, "double_click", false);
     const std::string btn = safeJsonStr(a, "button", "left");
-    if (btn == "right") out.title = en ? L"Right-click" : L"右键点击";
-    else if (dbl) out.title = en ? L"Double-click" : L"双击元素";
-    else out.title = en ? L"Click element" : L"点击元素";
+    if (btn == "right") out.title = trText(tr, en, L"右键点击", L"Right-click");
+    else if (dbl) out.title = trText(tr, en, L"双击元素", L"Double-click");
+    else out.title = trText(tr, en, L"点击元素", L"Click element");
     std::string target = safeJsonStr(a, "ref", safeJsonStr(a, "uid"));
     if (target.empty()) target = safeJsonStr(a, "selector");
     out.summary = utf::utf8ToWide(excerptOneLine(target, 64));
   } else if (tool_name == L"browser_type") {
     out.icon = DshIcon::KeyboardOutline;
-    out.title = en ? L"Type text" : L"输入文本";
+    out.title = trText(tr, en, L"输入文本", L"Type text");
     const std::string txt = safeJsonStr(a, "text", safeJsonStr(a, "value"));
     const std::string ref = safeJsonStr(a, "ref", safeJsonStr(a, "selector"));
     std::string s;
@@ -113,22 +114,22 @@ BrowserActionDisplay buildBrowserActionDisplay(std::wstring_view tool_name,
     out.summary = utf::utf8ToWide(s);
   } else if (tool_name == L"browser_press_key") {
     out.icon = DshIcon::KeyboardOutline;
-    out.title = en ? L"Press key" : L"按键";
+    out.title = trText(tr, en, L"按键", L"Press key");
     out.summary = utf::utf8ToWide(excerptOneLine(safeJsonStr(a, "key"), 40));
   } else if (tool_name == L"browser_scroll") {
     out.icon = DshIcon::ChevronsUpDown;
-    out.title = en ? L"Scroll page" : L"滚动页面";
+    out.title = trText(tr, en, L"滚动页面", L"Scroll page");
     const std::string dir = safeJsonStr(a, "direction", "down");
     const int64_t px = safeJsonInt(a, "amount", 600);
     out.summary = utf::utf8ToWide(dir + " · " + std::to_string(px) + "px");
   } else if (tool_name == L"browser_screenshot") {
     out.icon = DshIcon::ScreenshotOutline;
-    out.title = en ? L"Capture page" : L"截取网页";
+    out.title = trText(tr, en, L"截取网页", L"Capture page");
     out.is_screenshot = true;
-    if (safeJsonBool(a, "full_page", false)) out.summary = en ? L"Full page" : L"整页";
+    if (safeJsonBool(a, "full_page", false)) out.summary = trText(tr, en, L"整页", L"Full page");
   } else if (tool_name == L"browser_wait") {
     out.icon = DshIcon::CalendarClock;
-    out.title = en ? L"Wait for page" : L"等待页面";
+    out.title = trText(tr, en, L"等待页面", L"Wait for page");
     std::string target = safeJsonStr(a, "text", safeJsonStr(a, "selector"));
     if (target.empty() && a.contains("ms")) {
       target = std::to_string(safeJsonInt(a, "ms", 1000)) + "ms";
@@ -136,11 +137,11 @@ BrowserActionDisplay buildBrowserActionDisplay(std::wstring_view tool_name,
     out.summary = utf::utf8ToWide(excerptOneLine(target, 64));
   } else if (tool_name == L"browser_eval") {
     out.icon = DshIcon::CodeBrackets;
-    out.title = en ? L"Run script" : L"执行页面脚本";
+    out.title = trText(tr, en, L"执行页面脚本", L"Run script");
     out.summary = utf::utf8ToWide(excerptOneLine(safeJsonStr(a, "expression"), 72));
   } else if (tool_name == L"browser_tabs") {
     out.icon = DshIcon::LayersStack;
-    out.title = en ? L"Browser tabs" : L"管理浏览器页签";
+    out.title = trText(tr, en, L"管理浏览器页签", L"Browser tabs");
     const std::string act = safeJsonStr(a, "action", "list");
     const std::string url = hostOrUrl(safeJsonStr(a, "url"));
     out.summary = utf::utf8ToWide(url.empty() ? act : (act + " · " + url));
@@ -202,6 +203,8 @@ void renderBrowserActionItem(const std::shared_ptr<AppController>& ctrl,
                              float secondary_fs,
                              std::function<void()> on_toggle_collapse) {
   const bool en = ctrl->isEnglish();
+  const TrFn tr = [&ctrl](const wchar_t* zh, const wchar_t* en_s) { return std::wstring(ctrl->tr(zh, en_s)); };
+  const std::string lang = ctrl->config().language;
   const float delta = body_fs - 14.f;
   const float row_lh = 24.f + delta;
   auto scope_hover = el::ui::UseState(false);
@@ -211,6 +214,7 @@ void renderBrowserActionItem(const std::shared_ptr<AppController>& ctrl,
   struct BrowserRowCache {
     bool initialized = false;
     bool en = false;
+    std::string lang;
     std::wstring tool_name;
     std::string args_utf8;
     BrowserActionDisplay disp;
@@ -219,13 +223,14 @@ void renderBrowserActionItem(const std::shared_ptr<AppController>& ctrl,
   };
   auto row_cache = el::ui::UseState(std::make_shared<BrowserRowCache>());
   auto cache_ptr = row_cache.peek();
-  if (!cache_ptr->initialized || cache_ptr->en != en ||
+  if (!cache_ptr->initialized || cache_ptr->en != en || cache_ptr->lang != lang ||
       cache_ptr->tool_name != item.tool_name || cache_ptr->args_utf8 != item.tool_args_utf8) {
     cache_ptr->initialized = true;
     cache_ptr->en = en;
+    cache_ptr->lang = lang;
     cache_ptr->tool_name = item.tool_name;
     cache_ptr->args_utf8 = item.tool_args_utf8;
-    cache_ptr->disp = buildBrowserActionDisplay(item.tool_name, item.tool_args_utf8, en);
+    cache_ptr->disp = buildBrowserActionDisplay(item.tool_name, item.tool_args_utf8, en, tr);
     cache_ptr->pretty_args_w.clear();
     cache_ptr->args_formatted = false;
   }
@@ -244,14 +249,15 @@ void renderBrowserActionItem(const std::shared_ptr<AppController>& ctrl,
   std::wstring summary = disp.summary;
   el::TokenId summary_tok = (hot && expandable) ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPlaceholder;
   if (item.interrupted) {
-    summary = en ? L"Stopped" : L"已停止";
+    summary = trText(tr, en, L"已停止", L"Stopped");
     summary_tok = warnLabelToken();
   } else if (item.is_error) {
     const std::wstring reason = !item.tool_error_summary.empty()
                                     ? item.tool_error_summary
                                     : firstLineTextW(utf::utf8ToWide(item.tool_output_utf8));
-    summary = reason.empty() ? (en ? L"Failed" : L"失败")
-                             : ((en ? L"Failed: " : L"失败：") + reason);
+    summary = reason.empty() ? trText(tr, en, L"失败", L"Failed")
+                             : trTextSub(tr, en, L"失败：{message}", L"Failed: {message}",
+                                         L"{message}", reason);
     summary_tok = el::Tk::kColorDanger;
   }
 

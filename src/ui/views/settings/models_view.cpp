@@ -10,11 +10,20 @@
 #include "llm/provider_catalog.h"
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace dsh::ui {
 
 namespace {
+
+std::wstring trWithValue(const std::shared_ptr<AppController>& ctrl, const wchar_t* zh, const wchar_t* en,
+                          std::wstring_view token, std::wstring_view value) {
+  std::wstring out(ctrl->tr(zh, en));
+  const size_t pos = out.find(token);
+  if (pos != std::wstring::npos) out.replace(pos, token.size(), value);
+  return out;
+}
 
 bool providerHasConfiguredKey(const std::shared_ptr<AppController>& ctrl,
                               const std::string& provider_id,
@@ -539,9 +548,9 @@ void renderModelsSection(const std::shared_ptr<AppController>& ctrl, const DshPa
     }
   }
   const std::wstring del_dialog_title =
-      ctrl->isEnglish() ? (L"Delete " + del_label + L"?") : (L"删除 " + del_label + L"？");
+      trWithValue(ctrl, L"删除 {provider}？", L"Delete {provider}?", L"{provider}", del_label);
   const std::wstring del_confirm_label =
-      ctrl->isEnglish() ? (L"Delete " + del_label) : (L"删除 " + del_label);
+      trWithValue(ctrl, L"删除 {provider}", L"Delete {provider}", L"{provider}", del_label);
   el::ui::DialogProps dp;
   dp.title = del_dialog_title;
   dp.width = 460.f;
@@ -551,13 +560,14 @@ void renderModelsSection(const std::shared_ptr<AppController>& ctrl, const DshPa
       [&]() {
         const std::wstring desc =
             del_has_managed_key
-                ? (ctrl->isEnglish()
-                       ? (L"Deleting " + del_label + L" removes its configuration and stored API key.")
-                       : (L"删除 " + del_label + L" 会移除其配置和存储的 API 密钥。"))
-                : (ctrl->isEnglish()
-                       ? (L"Deleting " + del_label +
-                          L" removes its configuration. Any credential it uses is managed elsewhere and will be kept.")
-                       : (L"删除 " + del_label + L" 会移除其配置；其使用的凭证（如有）由其他位置管理，将会保留。"));
+                ? trWithValue(ctrl,
+                              L"删除 {provider} 会移除其配置和存储的 API 密钥。",
+                              L"Deleting {provider} removes its configuration and stored API key.",
+                              L"{provider}", del_label)
+                : trWithValue(ctrl,
+                              L"删除 {provider} 会移除其配置；其使用的凭证（如有）由其他位置管理，将会保留。",
+                              L"Deleting {provider} removes its configuration. Any credential it uses is managed elsewhere and will be kept.",
+                              L"{provider}", del_label);
         el::ui::TextProps tp{desc, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
         el::ui::Text(tp, el::Mod().fillMaxWidth());
       },

@@ -4,12 +4,16 @@
 #include "el/ui.h"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace dsh::ui {
+
+// 视图层注入的双语源文翻译能力：zh/en 源文交由当前语言目录解析，六语种不再回退英文。
+using ModelTranslationFn = std::function<std::wstring(const wchar_t*, const wchar_t*)>;
 
 // 内置第三方提供商目录条目
 struct CatalogProviderSpec {
@@ -53,6 +57,7 @@ ProtocolReasoningRule protocolReasoningRule(std::string_view protocol);
 std::string deriveKeyRefFromRoute(std::string_view route);
 bool isValidRouteId(std::string_view route) noexcept;
 bool isValidHttpUrl(std::string_view url) noexcept;
+std::wstring validateApiKeyDraft(std::wstring_view raw, bool is_new, const ModelTranslationFn& tr);
 std::wstring validateApiKeyDraft(std::wstring_view raw, bool is_new, bool is_english);
 
 // 容量简写格式化与严格解析（空串返回 nullopt 表示继承，非法文本返回 -1）
@@ -60,6 +65,11 @@ std::wstring formatCapacityShort(int64_t val);
 std::optional<int64_t> parseCapacityStrict(std::wstring_view text, bool& out_invalid);
 
 // 模型列表与推理等级校验
+ModelsListValidation validateModelsList(const std::vector<compat::ModelDefinition>& models,
+                                        const std::vector<std::pair<std::wstring, std::wstring>>& raw_capacities,
+                                        bool check_reasoning,
+                                        const ProtocolReasoningRule& rule,
+                                        const ModelTranslationFn& tr);
 ModelsListValidation validateModelsList(const std::vector<compat::ModelDefinition>& models,
                                         const std::vector<std::pair<std::wstring, std::wstring>>& raw_capacities,
                                         bool check_reasoning,
@@ -74,6 +84,7 @@ struct RetryCodeDescriptor {
 };
 const std::vector<RetryCodeDescriptor>& builtinRetryCodeDescriptors();
 const std::vector<std::string>& defaultRetryableCodes();
+std::wstring retryCodeDisplayLabel(std::string_view code, const ModelTranslationFn& tr);
 std::wstring retryCodeDisplayLabel(std::string_view code, bool is_english);
 
 }  // namespace dsh::ui

@@ -367,7 +367,7 @@ std::vector<ConnectorAccountNote> feishuAppNotes(const std::string& app_id) {
        "A Feishu page opens where you create or choose an app. The Feishu CLI on this computer, including lark-cli in its terminal, is then configured with that app only, and you sign in to Feishu again."},
       {"更换应用", "Change app"}};
   return {ConnectorAccountNote{
-      {"飞书应用：" + app_id, "Feishu app: " + app_id},
+      {"飞书应用：{id}", "Feishu app: {id}", {{"id", app_id}}},
       startBtn({"更换应用", "Change app"}, "link-app", ConnectorButtonVariant::Ghost, std::move(confirm))}};
 }
 
@@ -678,8 +678,9 @@ ConnectorAccountDisplay presentFeishuAccount(const CliAccountView& view) {
 
   const auto user = optionalStringField(view.account, "userName");
   LocalizedText detail = user.has_value()
-                             ? LocalizedText{"已登录为 " + *user + "。可以在对话中直接请 Agent 使用飞书。",
-                                             "Signed in as " + *user + ". Ask the agent to use Feishu directly in a conversation."}
+                             ? LocalizedText{"已登录为 {name}。可以在对话中直接请 Agent 使用飞书。",
+                                             "Signed in as {name}. Ask the agent to use Feishu directly in a conversation.",
+                                             {{"name", *user}}}
                              : LocalizedText{"可以在对话中直接请 Agent 使用飞书。",
                                              "Ask the agent to use Feishu directly in a conversation."};
   return {ConnectorAccountPhase::Connected, connectedLabel(), connectedLabel(),
@@ -742,7 +743,7 @@ ConnectorAccountDisplay presentWecomAccount(const CliAccountView& view) {
 
   std::vector<ConnectorAccountNote> notes;
   if (auto bot_id = optionalStringField(view.account, "botId")) {
-    notes.push_back({{"已绑定机器人：" + *bot_id, "Bound bot: " + *bot_id}, std::nullopt});
+    notes.push_back({{"已绑定机器人：{id}", "Bound bot: {id}", {{"id", *bot_id}}}, std::nullopt});
   }
   return {ConnectorAccountPhase::Connected, {"已授权", "Authorized"}, LocalizedText{"已授权", "Authorized"},
           {startBtn({"更换机器人", "Change bot"}, "connect", ConnectorButtonVariant::Outline,
@@ -782,10 +783,12 @@ ConnectorAccountDisplay presentDingtalkAccount(const CliAccountView& view) {
       !user.has_value()
           ? LocalizedText{"可以在对话中直接请 Agent 使用钉钉。", "Ask the agent to use DingTalk directly in a conversation."}
           : (!corp.has_value()
-                 ? LocalizedText{"已登录为 " + *user + "。可以在对话中直接请 Agent 使用钉钉。",
-                                 "Signed in as " + *user + ". Ask the agent to use DingTalk directly in a conversation."}
-                 : LocalizedText{"已登录为 " + *corp + " 的 " + *user + "。可以在对话中直接请 Agent 使用钉钉。",
-                                 "Signed in as " + *user + " at " + *corp + ". Ask the agent to use DingTalk directly in a conversation."});
+                 ? LocalizedText{"已登录为 {name}。可以在对话中直接请 Agent 使用钉钉。",
+                                 "Signed in as {name}. Ask the agent to use DingTalk directly in a conversation.",
+                                 {{"name", *user}}}
+                 : LocalizedText{"已登录为 {org} 的 {name}。可以在对话中直接请 Agent 使用钉钉。",
+                                 "Signed in as {name} at {org}. Ask the agent to use DingTalk directly in a conversation.",
+                                 {{"name", *user}, {"org", *corp}}});
   return presentSignInOutCli(view, kCopy, std::move(detail));
 }
 
@@ -809,8 +812,9 @@ ConnectorAccountDisplay presentTencentMeetingAccount(const CliAccountView& view)
   const auto user = optionalStringField(view.account, "userName");
   LocalizedText detail =
       user.has_value()
-          ? LocalizedText{"已登录为 " + *user + "。可以在对话中直接请 Agent 使用腾讯会议。",
-                          "Signed in as " + *user + ". Ask the agent to use Tencent Meeting directly in a conversation."}
+          ? LocalizedText{"已登录为 {name}。可以在对话中直接请 Agent 使用腾讯会议。",
+                          "Signed in as {name}. Ask the agent to use Tencent Meeting directly in a conversation.",
+                          {{"name", *user}}}
           : LocalizedText{"可以在对话中直接请 Agent 使用腾讯会议。",
                           "Ask the agent to use Tencent Meeting directly in a conversation."};
   return presentSignInOutCli(view, kCopy, std::move(detail));

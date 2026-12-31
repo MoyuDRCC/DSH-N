@@ -56,6 +56,14 @@ void populateRetryDraft(ProviderEditorDraft& d, const compat::RetryPolicyConfig&
       rp.initial_delay_ms.has_value() || rp.max_delay_ms.has_value() || rp.jitter_ratio.has_value();
 }
 
+std::wstring trModelValue(const ModelTranslationFn& tr, const wchar_t* zh, const wchar_t* en,
+                          std::wstring_view token, std::wstring_view value) {
+  std::wstring out = tr(zh, en);
+  const size_t pos = out.find(token);
+  if (pos != std::wstring::npos) out.replace(pos, token.size(), value);
+  return out;
+}
+
 }  // namespace
 
 void syncDraftCapacityTexts(ProviderEditorDraft& d) {
@@ -145,6 +153,15 @@ ProviderEditorDraft makeDraftForDeepSeek(const compat::NativeUiConfig& cfg) {
 RetryPolicyDraftValidation evaluateRetryPolicyDraft(const ProviderEditorDraft& d,
                                                     bool is_english,
                                                     compat::RetryPolicyConfig* out_cfg) {
+  return evaluateRetryPolicyDraft(d, ModelTranslationFn([is_english](const wchar_t* zh, const wchar_t* en) {
+                                    return std::wstring(is_english ? en : zh);
+                                  }),
+                                  out_cfg);
+}
+
+RetryPolicyDraftValidation evaluateRetryPolicyDraft(const ProviderEditorDraft& d,
+                                                    const ModelTranslationFn& tr,
+                                                    compat::RetryPolicyConfig* out_cfg) {
   constexpr double kMaxTimerDelayMs = 2'147'483'647.0;
   constexpr double kMaxRetriesLimit = 2'147'483'647.0;
   compat::RetryPolicyConfig cfg;
@@ -154,7 +171,7 @@ RetryPolicyDraftValidation evaluateRetryPolicyDraft(const ProviderEditorDraft& d
   }
   cfg.mode = utf::wideToUtf8(d.retry_mode);
   if (cfg.mode != "normal" && cfg.mode != "always" && cfg.mode != "off") {
-    return {false, is_english ? L"Unsupported retry policy mode." : L"不支持的重试策略模式。", "mode"};
+    return {false, tr(L"不支持的重试策略模式。", L"Unsupported retry policy mode."), "mode"};
   }
   if (cfg.mode == "off") {
     if (out_cfg) *out_cfg = std::move(cfg);
@@ -166,22 +183,25 @@ RetryPolicyDraftValidation evaluateRetryPolicyDraft(const ProviderEditorDraft& d
     if (!mr_s.empty()) {
       double v = 0.0;
       if (!parseDecimalStrict(d.retry_max_retries_text, v)) {
-        return {false, is_english ? L"Enter a number." : L"请输入数字。", "maxRetries"};
+        return {false, tr(L"请输入数字。", L"Enter a number."), "maxRetries"};
       }
       if (std::floor(v) != v) {
-        return {false, is_english ? L"Enter a whole number." : L"请输入整数。", "maxRetries"};
+        return {false, tr(L"请输入整数。", L"Enter a whole number."), "maxRetries"};
       }
       if (v < 0.0) {
-        return {false, is_english ? L"Must be at least 0." : L"不能小于 0。", "maxRetries"};
+        return {false, trModelValue(tr, L"不能小于 {min}。", L"Must be at least {min}.", L"{min}", L"0"),
+                "maxRetries"};
       }
       if (v > kMaxRetriesLimit) {
-        return {false, is_english ? L"Must be at most 2147483647." : L"不能超过 2147483647。", "maxRetries"};
+        return {false, trModelValue(tr, L"不能大于 {max}。", L"Must be at most {max}.", L"{max}",
+                                     L"2147483647"),
+                "maxRetries"};
       }
       cfg.max_retries = static_cast<int>(v);
     }
     if (d.retry_codes_customized) {
       if (d.retry_selected_codes.empty()) {
-        return {false, is_english ? L"Error codes must be non-empty text." : L"错误码必须是非空文本。", "retryableCodes"};
+        return {false, tr(L"错误码必须是非空文本。", L"Error codes must be non-empty text."), "retryableCodes"};
       }
       cfg.retryable_codes = d.retry_selected_codes;
     }
@@ -191,41 +211,50 @@ RetryPolicyDraftValidation evaluateRetryPolicyDraft(const ProviderEditorDraft& d
   double max_val = 10'000.0;
   if (!trimUtf8(utf::wideToUtf8(d.retry_initial_delay_text)).empty()) {
     if (!parseDecimalStrict(d.retry_initial_delay_text, init_val)) {
-      return {false, is_english ? L"Enter a number." : L"请输入数字。", "initialDelayMs"};
+      return {false, tr(L"请输入数字。", L"Enter a number."), "initialDelayMs"};
     }
     if (init_val <= 0.0) {
-      return {false, is_english ? L"Must be greater than 0." : L"必须大于 0。", "initialDelayMs"};
+      return {false, tr(L"必须大于 0。", L"Must be greater than 0."), "initialDelayMs"};
     }
     if (init_val > kMaxTimerDelayMs) {
-      return {false, is_english ? L"Must be at most 2147483647 ms." : L"不能超过 2147483647 毫秒。", "initialDelayMs"};
+      const std::wstring ms = tr(L"毫秒", L"ms");
+      return {false, trModelValue(tr, L"不能大于 {max}。", L"Must be at most {max}.", L"{max}",
+                                   L"2147483647 " + ms),
+              "initialDelayMs"};
     }
     cfg.initial_delay_ms = static_cast<int>(std::llround(init_val));
   }
   if (!trimUtf8(utf::wideToUtf8(d.retry_max_delay_text)).empty()) {
     if (!parseDecimalStrict(d.retry_max_delay_text, max_val)) {
-      return {false, is_english ? L"Enter a number." : L"请输入数字。", "maxDelayMs"};
+      return {false, tr(L"请输入数字。", L"Enter a number."), "maxDelayMs"};
     }
     if (max_val <= 0.0) {
-      return {false, is_english ? L"Must be greater than 0." : L"必须大于 0。", "maxDelayMs"};
+      return {false, tr(L"必须大于 0。", L"Must be greater than 0."), "maxDelayMs"};
     }
     if (max_val > kMaxTimerDelayMs) {
-      return {false, is_english ? L"Must be at most 2147483647 ms." : L"不能超过 2147483647 毫秒。", "maxDelayMs"};
+      const std::wstring ms = tr(L"毫秒", L"ms");
+      return {false, trModelValue(tr, L"不能大于 {max}。", L"Must be at most {max}.", L"{max}",
+                                   L"2147483647 " + ms),
+              "maxDelayMs"};
     }
     cfg.max_delay_ms = static_cast<int>(std::llround(max_val));
   }
   if (init_val > max_val) {
-    return {false, is_english ? L"Initial delay cannot exceed max delay." : L"初始延迟不能大于最大延迟。", "initialDelayMs"};
+    return {false, tr(L"初始延迟不能大于最大延迟。", L"Initial delay cannot exceed max delay."),
+            "initialDelayMs"};
   }
   if (!trimUtf8(utf::wideToUtf8(d.retry_jitter_text)).empty()) {
     double jv = 0.0;
     if (!parseDecimalStrict(d.retry_jitter_text, jv)) {
-      return {false, is_english ? L"Enter a number." : L"请输入数字。", "jitterRatio"};
+      return {false, tr(L"请输入数字。", L"Enter a number."), "jitterRatio"};
     }
     if (jv < 0.0) {
-      return {false, is_english ? L"Must be at least 0." : L"不能小于 0。", "jitterRatio"};
+      return {false, trModelValue(tr, L"不能小于 {min}。", L"Must be at least {min}.", L"{min}", L"0"),
+              "jitterRatio"};
     }
     if (jv > 1.0) {
-      return {false, is_english ? L"Must be at most 1." : L"不能大于 1。", "jitterRatio"};
+      return {false, trModelValue(tr, L"不能大于 {max}。", L"Must be at most {max}.", L"{max}", L"1"),
+              "jitterRatio"};
     }
     cfg.jitter_ratio = jv;
   }
@@ -246,7 +275,9 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
                               bool show_editor_title,
                               std::function<void()> on_close_override) {
   const auto snap = draft_st.get();
-  const bool en = ctrl->isEnglish();
+  const ModelTranslationFn tr = [ctrl](const wchar_t* zh, const wchar_t* en) {
+    return std::wstring(ctrl->tr(zh, en));
+  };
   const std::string proto_u = utf::wideToUtf8(snap.protocol);
   // 目录路由的推理档位来自 pi-ai 1.12.0 快照（逐模型精确档位）；手写协议的严格档位约束只用于自定义路由，避免编辑目录路由被误阻断。
   const auto reasoning_rule = is_custom_declared ? protocolReasoningRule(proto_u) : ProtocolReasoningRule{};
@@ -280,7 +311,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
 
   const std::string base_u = trimUtf8(utf::wideToUtf8(snap.base_url));
   const bool base_url_invalid = !base_u.empty() && !isValidHttpUrl(base_u);
-  const std::wstring key_err = validateApiKeyDraft(snap.key_input, is_create_custom, en);
+  const std::wstring key_err = validateApiKeyDraft(snap.key_input, is_create_custom, tr);
 
   const auto cred_info = ctrl->describeCredentialRef(snap.key_ref);
   const bool has_existing_key =
@@ -304,9 +335,9 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
   const bool allow_clear_saved = !is_create_custom && snap.clear_saved_key && env_fallback_exists;
   const bool proto_key_missing = needs_key && !has_existing_key && !has_typed_key && !allow_clear_saved;
 
-  const auto retry_val = evaluateRetryPolicyDraft(snap, en);
+  const auto retry_val = evaluateRetryPolicyDraft(snap, tr);
   const auto models_val = validateModelsList(
-      snap.models, snap.model_capacity_texts, !is_deepseek, reasoning_rule, en);
+      snap.models, snap.model_capacity_texts, !is_deepseek, reasoning_rule, tr);
 
   bool submit_disabled = !key_err.empty() || proto_key_missing || !retry_val.ok || !models_val.ok || base_url_invalid;
   if (catalog_protocol_unsupported) submit_disabled = true;
@@ -619,10 +650,12 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
                 wire = trimUtf8(wire);
               }
             }
-            const bool en_now = ctrl->isEnglish();
+            const ModelTranslationFn tr = [ctrl](const wchar_t* zh, const wchar_t* en) {
+              return std::wstring(ctrl->tr(zh, en));
+            };
             // 与渲染期一致：仅自定义声明路由套用严格协议档位约束；目录路由的档位来自 pi-ai 1.12.0 逐模型快照（Gemini 可有自定义 wire 值）。
             const auto rule = is_custom_declared ? protocolReasoningRule(utf::wideToUtf8(d.protocol)) : ProtocolReasoningRule{};
-            const auto mval = validateModelsList(d.models, d.model_capacity_texts, !is_deepseek, rule, en_now);
+            const auto mval = validateModelsList(d.models, d.model_capacity_texts, !is_deepseek, rule, tr);
             if (!mval.ok) {
               d.error_msg = std::wstring(ctrl->tr(L"模型 ", L"Model ")) +
                             std::to_wstring(mval.index + 1) + L": " + mval.message;
@@ -630,7 +663,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
               return;
             }
             compat::RetryPolicyConfig rp_cfg;
-            const auto rval = evaluateRetryPolicyDraft(d, en_now, &rp_cfg);
+            const auto rval = evaluateRetryPolicyDraft(d, tr, &rp_cfg);
             if (!rval.ok) {
               d.error_msg = rval.message;
               draft_st.set(std::move(d));
@@ -658,9 +691,8 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
 
             const std::string pid = trimUtf8(utf::wideToUtf8(d.route_id));
             if (!isValidRouteId(pid)) {
-              d.error_msg = en_now
-                                ? L"Start with a lowercase letter; then lowercase letters, digits, and dashes."
-                                : L"需以小写字母开头，之后可用小写字母、数字和短横线。";
+              d.error_msg = tr(L"需以小写字母开头，之后可用小写字母、数字和短横线。",
+                               L"Start with a lowercase letter; then lowercase letters, digits, and dashes.");
               draft_st.set(std::move(d));
               return;
             }
@@ -751,8 +783,8 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
             }
 
             ctrl->addOrUpdateCustomProvider(prof);
-            saved_banner.set(en_now ? (L"Saved " + utf::utf8ToWide(prof.display_name) + L".")
-                                    : (L"已保存 " + utf::utf8ToWide(prof.display_name) + L"。"));
+            saved_banner.set(std::wstring(ctrl->tr(L"已保存 ", L"Saved ")) + utf::utf8ToWide(prof.display_name) +
+                             std::wstring(ctrl->tr(L"。", L".")));
             if (on_close_override) on_close_override();
             else open_editor_id.set("");
           });

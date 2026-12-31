@@ -17,6 +17,7 @@
 #include "plugin/services/mcp_manager_service.h"
 #include "plugin/services/session_ext_services.h"
 #include "ui/state/session_log_ops.h"
+#include "ui/theme/i18n_catalog.h"
 
 #include <algorithm>
 #include <cctype>
@@ -50,8 +51,8 @@ std::vector<SlashCommandUiItem> AppController::listComposerSlashCommandsForSessi
   auto specDesc = [&](std::string_view name) -> std::wstring {
     if (slash_commands_) {
       if (auto sp = slash_commands_->findByNameOrAlias(name)) {
-        const std::string& s = isEnglish() ? sp->summary_en : sp->summary_zh;
-        if (!s.empty()) return utf::utf8ToWide(s);
+        std::wstring s = translateUtf8Pair(sp->summary_zh, sp->summary_en);
+        if (!s.empty()) return s;
       }
     }
     return {};
@@ -93,7 +94,7 @@ std::vector<SlashCommandUiItem> AppController::listComposerSlashCommandsForSessi
         if (ex.name == wname) { dup = true; break; }
       }
       if (dup) continue;
-      const std::wstring wdesc = utf::utf8ToWide(isEnglish() ? sc.summary_en : sc.summary_zh);
+      const std::wstring wdesc = translateUtf8Pair(sc.summary_zh, sc.summary_en);
       out.push_back({wname, wname, wdesc, sec_cmd, {}, false, sc.leading_only});
     }
   }

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace dsh::ui {
@@ -56,24 +57,33 @@ std::wstring formatExactTokens(int64_t value) {
   return out;
 }
 
+std::wstring replaceToken(std::wstring out, std::wstring_view token, std::wstring_view value) {
+  const size_t pos = out.find(token);
+  if (pos != std::wstring::npos) out.replace(pos, token.size(), value);
+  return out;
+}
+
 // 耗时格式化
-std::wstring formatCompactDuration(int64_t ms, bool en) {
+std::wstring formatCompactDuration(int64_t ms, const std::shared_ptr<AppController>& ctrl) {
   const double sec = std::max(0.0, static_cast<double>(ms) / 1000.0);
-  wchar_t buf[64]{};
   if (sec < 60.0) {
     const double r = std::round(sec * 10.0) / 10.0;
     const double w = std::floor(r);
+    std::wstring sec_val;
     if (std::fabs(r - w) < 1e-6) {
-      std::swprintf(buf, 64, en ? L"%llds" : L"%lld秒", static_cast<long long>(w));
+      sec_val = std::to_wstring(static_cast<long long>(w));
     } else {
-      std::swprintf(buf, 64, en ? L"%.1fs" : L"%.1f秒", r);
+      wchar_t buf[32]{};
+      std::swprintf(buf, 32, L"%.1f", r);
+      sec_val = buf;
     }
-    return buf;
+    return replaceToken(std::wstring(ctrl->tr(L"{seconds}秒", L"{seconds}s")), L"{seconds}", sec_val);
   }
   const int64_t whole = static_cast<int64_t>(std::llround(sec));
-  std::swprintf(buf, 64, en ? L"%lldm%llds" : L"%lld分%lld秒",
-                static_cast<long long>(whole / 60), static_cast<long long>(whole % 60));
-  return buf;
+  std::wstring out(ctrl->tr(L"{minutes}分{seconds}秒", L"{minutes}m{seconds}s"));
+  out = replaceToken(std::move(out), L"{minutes}", std::to_wstring(whole / 60));
+  out = replaceToken(std::move(out), L"{seconds}", std::to_wstring(whole % 60));
+  return out;
 }
 
 // 解码速度格式化
@@ -231,7 +241,10 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
   const int steps = st.steps;
   const bool has_tps = (st.decode_ms > 0 && st.decode_tokens > 0);
   const double tps = has_tps ? (static_cast<double>(st.decode_tokens) / (static_cast<double>(st.decode_ms) / 1000.0)) : 0.0;
-  const std::wstring tps_text = has_tps ? (formatTpsValue(tps) + L" tok/s") : std::wstring{};
+  const std::wstring tps_text =
+      has_tps ? replaceToken(std::wstring(ctrl->tr(L"{tps} tok/s", L"{tps} tok/s")), L"{tps}",
+                                formatTpsValue(tps))
+              : std::wstring{};
 
   const int64_t billed_input = st.uncached_input_tokens + st.cache_read_tokens + st.cache_write_tokens;
   const int64_t total_tok = billed_input + st.output_tokens;
@@ -264,9 +277,10 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
           el::ui::Key(0xD531u, [&]() {
             const int disp_turns = std::max(1, turns);
             const std::wstring counts_str =
-                en ? (std::to_wstring(disp_turns) + (disp_turns == 1 ? L" turn " : L" turns ") +
-                      std::to_wstring(steps) + (steps == 1 ? L" step" : L" steps"))
-                   : (std::to_wstring(disp_turns) + L" 轮 " + std::to_wstring(steps) + L" 步");
+                replaceToken(replaceToken(
+                                 std::wstring(ctrl->tr(L"{turns} 轮 {steps} 步", L"{turns} turns {steps} steps")),
+                                 L"{turns}", std::to_wstring(disp_turns)),
+                             L"{steps}", std::to_wstring(steps));
             const bool has_activity_dialog =
                 detailed && (st.llm_ms > 0 || st.tool_ms > 0 || st.ttft_steps > 0 || has_tps);
             auto act_open = el::ui::UseState(false);
@@ -306,9 +320,9 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
                   el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
                     renderStatDialogHeader(DshIcon::Gauge, ctrl->tr(L"会话统计", L"Session statistics"), counts_str, pal);
                     el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
-                      if (st.llm_ms > 0) renderStatDetailRow(ctrl->tr(L"模型用时", L"LLM time"), formatCompactDuration(st.llm_ms, en), el::Tk::kColorTextPlaceholder, el::Tk::kColorTextSecondary);
-                      if (st.tool_ms > 0) renderStatDetailRow(ctrl->tr(L"工具调用用时", L"Tool time"), formatCompactDuration(st.tool_ms, en), el::Tk::kColorTextPlaceholder, el::Tk::kColorTextSecondary);
-                      if (st.ttft_steps > 0) renderStatDetailRow(ctrl->tr(L"首 token 平均（TTFT）", L"Avg TTFT"), formatCompactDuration(st.ttft_ms / st.ttft_steps, en), el::Tk::kColorTextPlaceholder, el::Tk::kColorTextSecondary);
+                      if (st.llm_ms > 0) renderStatDetailRow(ctrl->tr(L"模型用时", L"LLM time"), formatCompactDuration(st.llm_ms, ctrl), el::Tk::kColorTextPlaceholder, el::Tk::kColorTextSecondary);
+                      if (st.tool_ms > 0) renderStatDetailRow(ctrl->tr(L"工具调用用时", L"Tool time"), formatCompactDuration(st.tool_ms, ctrl), el::Tk::kColorTextPlaceholder, el::Tk::kColorTextSecondary);
+                      if (st.ttft_steps > 0) renderStatDetailRow(ctrl->tr(L"首 token 平均（TTFT）", L"Avg time to first token (TTFT)"), formatCompactDuration(st.ttft_ms / st.ttft_steps, ctrl), el::Tk::kColorTextPlaceholder, el::Tk::kColorTextSecondary);
                       if (has_tps) renderStatDetailRow(ctrl->tr(L"输出速度（TPS）", L"Tokens per second (TPS)"), tps_text, el::Tk::kColorTextPlaceholder, el::Tk::kColorTextSecondary);
                     });
                   });
@@ -320,7 +334,10 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
           el::ui::Key(0xD532u, [&]() {
             const std::wstring total_compact = formatCompactTokens(total_tok) + L" tok";
             const std::wstring cache_label =
-                !cache_pct_str.empty() ? (en ? (L"Cache hit " + cache_pct_str + L"%") : (L"缓存命中 " + cache_pct_str + L"%")) : std::wstring{};
+                !cache_pct_str.empty()
+                    ? replaceToken(std::wstring(ctrl->tr(L"缓存命中 {percent}%", L"Cache hit {percent}%")),
+                                   L"{percent}", cache_pct_str)
+                    : std::wstring{};
             auto usage_open = el::ui::UseState(false);
             auto renderUsageTrigger = [&](bool active, bool clickable) {
               renderHoverPill(active, clickable, pal, pill_px, 2.f, 5.f, 8.f, 22.f, [&]() {
@@ -371,7 +388,9 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
         if (has_context) {
           el::ui::Key(0xD533u, [&]() {
             const std::wstring pct_reading = std::to_wstring(cm.percent) + L"%";
-            const std::wstring aria_tip = en ? (pct_reading + L" of context used") : (L"上下文已用 " + pct_reading);
+            const std::wstring aria_tip = replaceToken(
+                std::wstring(ctrl->tr(L"上下文已用 {percent}", L"{percent} of context used")),
+                L"{percent}", pct_reading);
             const el::Color ring_track = dark ? el::Color(0x29FFFFFFu) : el::Color(0x1F000000u);
             const el::Color col_sys(0xFFADB2B8u), col_tools(0xFFA78BFAu), col_msg(0xFF4D93F8u);
 
@@ -406,13 +425,7 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
                       (cm.breakdown.system_tokens + cm.breakdown.tools_tokens + cm.breakdown.message_tokens) > 0;
                   el::ui::Column(el::Mod().fillMaxWidth().gapSize(10.f), [&]() {
                     el::ui::Row(el::Mod().fillMaxWidth().gapSize(5.f).alignItems(el::Align::Center), [&]() {
-                      if (!en) {
-                        emitStatusText(L"上下文已用", 12.f, el::Tk::kColorTextPlaceholder);
-                        emitStatusText(pct_reading, 12.f, el::Tk::kColorTextPrimary, 500, false, {}, true);
-                      } else {
-                        emitStatusText(pct_reading, 12.f, el::Tk::kColorTextPrimary, 500, false, {}, true);
-                        emitStatusText(L"of context used", 12.f, el::Tk::kColorTextPlaceholder);
-                      }
+                      emitStatusText(aria_tip, 12.f, el::Tk::kColorTextPrimary, 500, false, {}, true);
                       el::ui::Box(el::Mod().growWeight(1.f));
                       emitStatusText(L"~" + formatCompactTokens(cm.estimated_tokens) + L" / " + formatCompactTokens(cm.context_window),
                                      12.f, el::Tk::kColorTextPrimary, 500, false, {}, true);

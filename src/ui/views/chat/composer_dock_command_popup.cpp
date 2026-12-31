@@ -102,7 +102,6 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
   };
 
   const std::string target_sid = anchor_is_main ? ctrl->activeSessionId() : std::string(anchor_session_id);
-  const bool en = ctrl->isEnglish();
   const std::wstring q = query_st.get();
   std::vector<PopupOption> rows;
   if (kind == ComposerCommandPopup::Model) {
@@ -161,8 +160,8 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
     };
     for (const auto& pd : kPerms) {
       if (std::string_view(pd.id) == "auto" && !auto_review_on) continue;
-      const std::wstring lbl = en ? pd.label_en : pd.label_zh;
-      const std::wstring det = en ? pd.detail_en : pd.detail_zh;
+      const std::wstring lbl(ctrl->tr(pd.label_zh, pd.label_en));
+      const std::wstring det(ctrl->tr(pd.detail_zh, pd.detail_en));
       const std::wstring id_w = utf::utf8ToWide(pd.id);
       const int sc = std::max({popupFuzzyScore(lbl, q), popupFuzzyScore(det, q), popupFuzzyScore(id_w, q)});
       if (sc < 0) continue;

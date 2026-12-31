@@ -357,7 +357,7 @@ void renderTrajectoryInspectorPane(const std::shared_ptr<AppController>& ctrl,
                 renderKeyValueRow(ctrl->tr(L"工具名称", L"Tool"), utf::utf8ToWide(ins.tool_name), pal, true);
               }
               if (!ins.call_id.empty()) {
-                renderKeyValueRow(L"Call ID", utf::utf8ToWide(ins.call_id), pal, true);
+                renderKeyValueRow(ctrl->tr(L"调用 ID", L"Call ID"), utf::utf8ToWide(ins.call_id), pal, true);
               }
               if (!ins.finish_reason.empty()) {
                 renderKeyValueRow(ctrl->tr(L"结束原因", L"Finish Reason"), utf::utf8ToWide(ins.finish_reason), pal, true);
@@ -408,11 +408,12 @@ void renderTrajectoryInspectorPane(const std::shared_ptr<AppController>& ctrl,
             }
 
             case InspectorTab::Schema: {
+              const std::wstring schema_title = std::wstring(ctrl->tr(L"工具 Schema", L"Tool Schema"));
               el::ui::CodeBlockProps cb;
               cb.code = cache->schema_w;
               cb.language = L"json";
               cb.showHeader = true;
-              cb.title = L"Tool Schema";
+              cb.title = schema_title.c_str();
               cb.showLineNumbers = true;
               el::ui::CodeBlock(cb, el::Mod().fillMaxWidth());
               break;

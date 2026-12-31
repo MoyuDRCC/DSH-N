@@ -161,10 +161,14 @@ bool isContinuableFailureCode(std::string_view code) noexcept {
          code == "STREAM_CLOSED" || code == "INVALID_TOOL_ARGUMENTS";
 }
 
-std::wstring formatFailureMessage(std::string_view code, std::string_view raw_message, bool english) {
+std::wstring formatFailureMessage(std::string_view code,
+                                    std::string_view raw_message,
+                                    bool english,
+                                    const TrFn& tr,
+                                    std::string_view language) {
   // 无失败码的旧日志保留原文；有码按统一失败表渲染，并仅在规则允许时附加原始诊断
   if (code.empty()) return utf::utf8ToWide(raw_message);
-  std::wstring text = formatFailureCopyText(code, english);
+  std::wstring text = tr ? failureCopyWithTr(tr, code, language) : formatFailureCopyText(code, english);
   if (failureCopyRule(code).diagnostic && !raw_message.empty()) {
     text += L"\n" + utf::utf8ToWide(raw_message);
   }
@@ -173,6 +177,7 @@ std::wstring formatFailureMessage(std::string_view code, std::string_view raw_me
 
 void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev) {
   const bool en = opts_.english;
+  const TrFn& tr = opts_.tr;
   const nlohmann::json& msg_json = (ev.data.contains("message") && ev.data["message"].is_object())
                                        ? ev.data["message"]
                                        : ev.data;
@@ -236,9 +241,9 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
     ci.shadowed_event_count = crec.shadowed_count;
     ci.shadowed_tokens = crec.shadowed_tokens;
     ci.compaction_summary_utf8 = crec.summary_utf8;
-    ci.title = en ? L"compact" : L"上下文已压缩";
+    ci.title = trText(tr, en, L"上下文已压缩", L"compact");
     ci.body = utf::utf8ToWide(collapsePreviewUtf8(crec.summary_utf8, 120));
-    ci.timestamp_label = formatTimestampLabel(ev.time_ms, en);
+    ci.timestamp_label = formatTimestampLabel(ev.time_ms, en, tr);
     ci.collapsed = false;
     raw_items_.push_back(std::move(ci));
     return;
@@ -273,7 +278,7 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
         ci.context_notice_summary = utf::utf8ToWide(safeJsonStr(msg.source, "summary"));
       }
     }
-    ci.title = en ? L"Session recall" : L"跨会话召回";
+    ci.title = trText(tr, en, L"跨会话召回", L"Session recall");
     ci.tool_summary = joined_labels.empty() ? L"session-reference" : joined_labels;
     ci.body = utf::utf8ToWide(utf::capUtf8Prefix(full_text, 20000));
     ci.collapsed = true;
@@ -308,7 +313,7 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
         ci.context_notice_summary = utf::utf8ToWide(safeJsonStr(msg.source, "summary"));
       }
     }
-    ci.title = en ? L"Context injection" : L"上下文注入";
+    ci.title = trText(tr, en, L"上下文注入", L"Context injection");
     ci.tool_summary = utf::utf8ToWide(sname.empty() ? std::string{"skill-invocation"} : sname);
     ci.body = utf::utf8ToWide(utf::capUtf8Prefix(full_text, 20000));
     ci.collapsed = true;
@@ -354,12 +359,12 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
       ti.trigger_stop_reason = safeJsonStr(msg.source, "stopReason");
       ti.trigger_sender_session_id = safeJsonStr(msg.source, "senderSessionId");
       ti.title = (src_kind == "subagent-settled")
-                     ? formatSubagentSettledTitle(ti.trigger_stop_reason, en)
-                     : formatTurnTriggerTitle(src_kind, en);
+                     ? formatSubagentSettledTitle(ti.trigger_stop_reason, en, tr)
+                     : formatTurnTriggerTitle(src_kind, en, tr);
       if (!full_text.empty()) {
         ti.body = utf::utf8ToWide(utf::capUtf8Prefix(full_text, 16384));
       }
-      ti.timestamp_label = formatTimestampLabel(ev.time_ms, en);
+      ti.timestamp_label = formatTimestampLabel(ev.time_ms, en, tr);
       ti.collapsed = false;
       const std::string fallback_preview = utf::wideToUtf8(ti.title);
       raw_items_.push_back(std::move(ti));
@@ -385,7 +390,7 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
         ci.context_notice_summary = utf::utf8ToWide(safeJsonStr(msg.source, "summary"));
       }
     }
-    ci.title = en ? L"Context injection" : L"上下文注入";
+    ci.title = trText(tr, en, L"上下文注入", L"Context injection");
     // agent-instructions 展示逗号拼接的文件路径，其余保留来源标识
     std::wstring producer_lbl = utf::utf8ToWide(src_kind);
     if (src_kind == "agent-instructions" && msg.source.is_object()) {
@@ -460,11 +465,12 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
     item.steering_batch_start = !last_event_was_steering_;
     last_event_was_steering_ = true;
   }
-  item.title = is_steering ? (en ? L"Follow-up" : L"追加引导") : (en ? L"User" : L"用户");
+  item.title = is_steering ? trText(tr, en, L"追加引导", L"Follow-up")
+                           : trText(tr, en, L"用户", L"User");
   item.quoted_text = utf::utf8ToWide(quote_part);
   item.body = utf::utf8ToWide(body_part);
   item.attachments = std::move(atts);
-  item.timestamp_label = formatTimestampLabel(ev.time_ms > 0 ? ev.time_ms : ta.start_ms, en);
+  item.timestamp_label = formatTimestampLabel(ev.time_ms > 0 ? ev.time_ms : ta.start_ms, en, tr);
   item.collapsed = false;
 
   // 新加入的直接消息继承当前无边界批次已注入的技能名，使整批消息共享同一技能集合
@@ -485,6 +491,7 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
 
 void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) {
   const bool en = opts_.english;
+  const TrFn& tr = opts_.tr;
   const bool is_msg = (ev.type == "assistant/message");
   if (is_msg && ev.data.contains("turn") && ev.data["turn"].is_number_integer()) {
     cur_turn_ = ev.data["turn"].get<int>();
@@ -641,7 +648,7 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
       item.turn = turn_num;
       item.step = step_num;
       item.kind = ChatDisplayItem::Kind::Reasoning;
-      item.title = en ? L"Think" : L"思考";
+      item.title = trText(tr, en, L"思考", L"Think");
       // 取首个非空行并剥离 Markdown 粗体标记 **
       std::string first_ln;
       {
@@ -707,6 +714,7 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
 
 void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
   const bool en = opts_.english;
+  const TrFn& tr = opts_.tr;
   in_turn_ = false;
   const int t = (ev.data.is_object() && ev.data.contains("turn") && ev.data["turn"].is_number_integer())
                     ? ev.data["turn"].get<int>()
@@ -747,10 +755,10 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
       turn_end_err_code = raw_code;
       err.error_code = utf::utf8ToWide(raw_code);
       err.error_message = utf::utf8ToWide(recorded_msg);
-      err.body = formatFailureMessage(raw_code, raw_msg, en);
+      err.body = formatFailureMessage(raw_code, raw_msg, en, tr, opts_.language);
       const bool is_stopped = (raw_code == "ACCOUNT_SIGNED_OUT" || raw_code == "INTERRUPTED");
-      err.title = is_stopped ? (en ? L"Task stopped" : L"任务已停止")
-                             : (en ? L"Turn failed" : L"本轮运行失败");
+      err.title = is_stopped ? trText(tr, en, L"任务已停止", L"Task stopped")
+                             : trText(tr, en, L"本轮运行失败", L"Turn failed");
       raw_items_.push_back(std::move(err));
     } else if (rkind == "aborted") {
       tf.aborted = true;
@@ -766,8 +774,8 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
         err.is_error = true;
         err.collapsed = false;
         err.error_code = L"ACCOUNT_SIGNED_OUT";
-        err.title = en ? L"Task stopped" : L"任务已停止";
-        err.body = formatFailureMessage("ACCOUNT_SIGNED_OUT", {}, en);
+        err.title = trText(tr, en, L"任务已停止", L"Task stopped");
+        err.body = formatFailureMessage("ACCOUNT_SIGNED_OUT", {}, en, tr, opts_.language);
         raw_items_.push_back(std::move(err));
       }
     } else if (rkind == "interrupted") {
@@ -784,8 +792,8 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
       err.is_error = true;
       err.collapsed = false;
       err.error_code = L"INTERRUPTED";
-      err.title = en ? L"Task stopped" : L"任务已停止";
-      err.body = formatFailureMessage("INTERRUPTED", {}, en);
+      err.title = trText(tr, en, L"任务已停止", L"Task stopped");
+      err.body = formatFailureMessage("INTERRUPTED", {}, en, tr, opts_.language);
       raw_items_.push_back(std::move(err));
     } else if (rkind == "max-tokens") {
       // max-tokens 仅在视觉上抑制操作栏常显，允许用户从该轮正文分支
@@ -821,9 +829,9 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
     mt.turn = t;
     mt.kind = ChatDisplayItem::Kind::TurnMaxTokens;
     mt.collapsed = false;
-    mt.title = en ? L"Output limit reached" : L"达到单次输出长度上限";
-    mt.body = en ? L"Generation paused at max_tokens; send \"continue\" to resume."
-                 : L"回答已触达模型单次最大输出 Token 上限，可输入「继续」衔接生成。";
+    mt.title = trText(tr, en, L"达到单次输出长度上限", L"Output limit reached");
+    mt.body = trText(tr, en, L"回答已触达模型单次最大输出 Token 上限，可输入「继续」衔接生成。",
+                     L"Generation paused at max_tokens; send \"continue\" to resume.");
     raw_items_.push_back(std::move(mt));
   }
 

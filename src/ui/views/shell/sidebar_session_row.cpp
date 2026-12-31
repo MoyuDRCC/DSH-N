@@ -237,8 +237,7 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
       for (const auto& pm : raw_sess_menus) {
         const std::wstring wkey = L"spm:" + utf::utf8ToWide(pm.plugin_id + ":" + pm.menu_id);
         if (!sess_plugin_menus->contains(wkey)) continue;
-        const std::wstring wlbl = utf::utf8ToWide(
-            ctrl->isEnglish() ? (pm.label_en.empty() ? pm.label_zh : pm.label_en) : pm.label_zh);
+        const std::wstring wlbl = translateUtf8Pair(pm.label_zh, pm.label_en);
         row_specs->push_back({wkey, wlbl, DshIcon::Puzzle, pm.divided || first_pm, pm.danger, {}, pm.disabled,
                               pm.icon.empty() ? "puzzle" : pm.icon});
         first_pm = false;
@@ -705,8 +704,7 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
     for (const auto& pm : raw_ws_menus) {
       const std::wstring wkey = L"wpm:" + utf::utf8ToWide(pm.plugin_id + ":" + pm.menu_id);
       if (!ws_plugin_menus->contains(wkey)) continue;
-      const std::wstring wlbl = utf::utf8ToWide(
-          ctrl->isEnglish() ? (pm.label_en.empty() ? pm.label_zh : pm.label_en) : pm.label_zh);
+      const std::wstring wlbl = translateUtf8Pair(pm.label_zh, pm.label_en);
       ws_specs->push_back({wkey, wlbl, DshIcon::Puzzle, pm.divided || first_pm, pm.danger, {}, pm.disabled,
                            pm.icon.empty() ? "grid" : pm.icon});
       first_pm = false;

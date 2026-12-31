@@ -253,8 +253,7 @@ void renderMarketSourcesModal(const std::shared_ptr<AppController>& ctrl,
                                     renderPluginStatusTag(ctrl->tr(L"失败", L"Error"), PluginTagTone::Danger, pal);
                                   } else if (entry_count > 0) {
                                     const std::wstring cnt_txt =
-                                        ctrl->isEnglish() ? (std::to_wstring(entry_count) + L" plugins")
-                                                          : (std::to_wstring(entry_count) + L" 项");
+                                        std::to_wstring(entry_count) + std::wstring(ctrl->tr(L" 项", L" plugins"));
                                     renderPluginStatusTag(cnt_txt, PluginTagTone::Neutral, pal);
                                   }
                                   renderDangerTextBtn(pal, ctrl->tr(L"移除", L"Remove"), true, false,

@@ -30,6 +30,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     max_time_ms_ = std::max(max_time_ms_, ev.time_ms);
   }
   const bool en = opts_.english;
+  const TrFn& tr = opts_.tr;
 
   // 共享任务板与团队模式状态回放（含 session/end-seed 分叉边界重置）
   if (ev.type == "session/end-seed" || ev.type == "team/mode" || ev.type == "team/task") {
@@ -83,15 +84,15 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
         ti.trigger_stop_reason = safeJsonStr(trig, "stopReason");
         ti.trigger_sender_session_id = safeJsonStr(trig, "senderSessionId");
         ti.title = (tkind == "subagent-settled")
-                       ? formatSubagentSettledTitle(ti.trigger_stop_reason, en)
-                       : formatTurnTriggerTitle(tkind, en);
+                       ? formatSubagentSettledTitle(ti.trigger_stop_reason, en, tr)
+                       : formatTurnTriggerTitle(tkind, en, tr);
         std::string detail = safeJsonStr(trig, "body");
         if (detail.empty()) detail = safeJsonStr(trig, "title");
         if (detail.empty()) detail = safeJsonStr(trig, "reason");
         if (!detail.empty()) {
           ti.body = utf::utf8ToWide(utf::capUtf8Prefix(detail, 16384));
         }
-        ti.timestamp_label = formatTimestampLabel(ev.time_ms, en);
+        ti.timestamp_label = formatTimestampLabel(ev.time_ms, en, tr);
         raw_items_.push_back(std::move(ti));
       }
     }
@@ -165,9 +166,10 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       sp.turn = sp_turn;
       sp.step = cur_step_;
       sp.kind = ChatDisplayItem::Kind::SystemPrompt;
-      sp.title = en ? L"System prompt update" : L"系统提示词更新";
+      sp.title = trText(tr, en, L"系统提示词更新", L"System prompt update");
       if (sec_names.size() > 2) {
-        sp.tool_summary = std::to_wstring(sec_names.size()) + (en ? L" sections" : L" 个章节");
+        sp.tool_summary = trTextSub(tr, en, L"{count} 个章节", L"{count} sections",
+                                    L"{count}", std::to_wstring(sec_names.size()));
       } else {
         for (size_t i = 0; i < sec_names.size(); ++i) {
           if (i > 0) sp.tool_summary += L", ";
@@ -234,7 +236,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       div.stable_id = (ev.seq << 16) | (event_local_id_++);
       div.seq = ev.seq;
       div.kind = ChatDisplayItem::Kind::Divider;
-      div.title = en ? L"Inherited history above" : L"以上为继承的历史消息";
+      div.title = trText(tr, en, L"以上为继承的历史消息", L"Inherited history above");
       div.collapsed = false;
       raw_items_.push_back(std::move(div));
     }
@@ -393,8 +395,8 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       ci.call_id = cid;
       ci.tool_done = false;
       ci.collapsed = false;
-      ci.title = en ? L"Compacting…" : L"正在压缩…";
-      ci.timestamp_label = formatTimestampLabel(ev.time_ms, en);
+      ci.title = trText(tr, en, L"正在压缩…", L"Compacting…");
+      ci.timestamp_label = formatTimestampLabel(ev.time_ms, en, tr);
       raw_items_.push_back(std::move(ci));
     }
     return;
@@ -448,7 +450,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       ci.tool_done = true;
       ci.is_error = true;
       ci.collapsed = false;
-      ci.title = en ? L"Context compaction failed" : L"上下文压缩未完成";
+      ci.title = trText(tr, en, L"上下文压缩未完成", L"Context compaction failed");
       ci.body = utf::utf8ToWide(ev.data["error"].get<std::string>());
       raw_items_.push_back(std::move(ci));
       crec.emitted = true;
@@ -500,10 +502,11 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
         item.seq = tit->second.seq;
         item.turn = tit->second.turn;
         item.kind = ChatDisplayItem::Kind::Command;
-        item.title = en ? L"Agent teamwork" : L"智能体团队协作";
+        item.title = trText(tr, en, L"智能体团队协作", L"Agent teamwork");
         item.tool_summary = first_line.empty()
-                                ? (en ? L"Failed" : L"执行失败")
-                                : ((en ? L"Failed: " : L"执行失败：") + utf::utf8ToWide(first_line));
+                                ? trText(tr, en, L"执行失败", L"Failed")
+                                : trTextSub(tr, en, L"执行失败：{message}", L"Failed: {message}",
+                                            L"{message}", utf::utf8ToWide(first_line));
         item.body = utf::utf8ToWide(raw_txt);
         item.tool_done = true;
         item.is_error = true;
@@ -541,7 +544,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       err_code = safeJsonStr(ev.data["failure"], "code");
       err_msg = safeJsonStr(ev.data["failure"], "message");
     }
-    const std::wstring formatted_err = formatFailureMessage(err_code, err_msg, en);
+    const std::wstring formatted_err = formatFailureMessage(err_code, err_msg, en, tr, opts_.language);
     const uint64_t step_key = (static_cast<uint64_t>(std::max(0, cur_turn_)) << 32) |
                               static_cast<uint64_t>(std::max(0, cur_step_));
     auto it = retry_to_item_idx_.find(rid);
@@ -766,28 +769,32 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
         const size_t total = ci.tool_additions.size() + ci.tool_removals.size();
         if (total == 1) {
           if (!ci.tool_additions.empty()) {
-            ci.title = (en ? L"Added tool: " : L"已添加工具：") + ci.tool_additions.front();
+            ci.title = trTextSub(tr, en, L"已添加工具：{name}", L"Added tool: {name}",
+                                 L"{name}", ci.tool_additions.front());
           } else {
-            ci.title = (en ? L"Removed tool: " : L"已移除工具：") + ci.tool_removals.front();
+            ci.title = trTextSub(tr, en, L"已移除工具：{name}", L"Removed tool: {name}",
+                                 L"{name}", ci.tool_removals.front());
           }
         } else {
-          ci.title = en ? L"Tools updated" : L"工具已更新";
+          ci.title = trText(tr, en, L"工具已更新", L"Tools updated");
           if (!ci.tool_additions.empty() && !ci.tool_removals.empty()) {
-            ci.tool_summary = en ? (std::to_wstring(ci.tool_additions.size()) + L" added, " +
-                                    std::to_wstring(ci.tool_removals.size()) + L" removed")
-                                 : (L"新增 " + std::to_wstring(ci.tool_additions.size()) + L" 个，移除 " +
-                                    std::to_wstring(ci.tool_removals.size()) + L" 个");
+            std::wstring sum = trText(tr, en, L"新增 {added} 个，移除 {removed} 个",
+                                      L"{added} added, {removed} removed");
+            sum = replaceWideToken(std::move(sum), L"{added}",
+                                   std::to_wstring(ci.tool_additions.size()));
+            ci.tool_summary = replaceWideToken(std::move(sum), L"{removed}",
+                                               std::to_wstring(ci.tool_removals.size()));
           } else if (!ci.tool_additions.empty()) {
-            ci.tool_summary = en ? (std::to_wstring(ci.tool_additions.size()) + L" added")
-                                 : (L"新增 " + std::to_wstring(ci.tool_additions.size()) + L" 个");
+            ci.tool_summary = trTextSub(tr, en, L"新增 {count} 个", L"{count} added",
+                                        L"{count}", std::to_wstring(ci.tool_additions.size()));
           } else {
-            ci.tool_summary = en ? (std::to_wstring(ci.tool_removals.size()) + L" removed")
-                                 : (L"移除 " + std::to_wstring(ci.tool_removals.size()) + L" 个");
+            ci.tool_summary = trTextSub(tr, en, L"移除 {count} 个", L"{count} removed",
+                                        L"{count}", std::to_wstring(ci.tool_removals.size()));
           }
         }
       } else {
         ci.context_role = "context";
-        ci.title = en ? L"Context injection" : L"上下文注入";
+        ci.title = trText(tr, en, L"上下文注入", L"Context injection");
         ci.tool_summary = utf::utf8ToWide(safeJsonStr(dmsg.source, "kind", "developer"));
         ci.body = utf::utf8ToWide(utf::capUtf8Prefix(full_text, 20000));
       }

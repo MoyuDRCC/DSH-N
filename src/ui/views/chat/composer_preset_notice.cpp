@@ -3,6 +3,7 @@
 #include "agent/preset_registry.h"
 #include "base/utf.h"
 #include "ui/theme/motion_primitives.h"
+#include "ui/theme/i18n_catalog.h"
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
@@ -67,7 +68,6 @@ void renderComposerPresetSeat(const std::shared_ptr<AppController>& ctrl,
     return;
   }
 
-  const bool en = ctrl->isEnglish();
   const bool coding_tools = ctrl->config().show_code_work_view;
   const std::string cur_id = ctrl->activeSessionPreset();
   const std::wstring cur_label = ctrl->presetDisplayLabel(cur_id);
@@ -163,10 +163,10 @@ void renderComposerPresetSeat(const std::shared_ptr<AppController>& ctrl,
             el::ui::Column(el::Mod().fillMaxWidth().gapSize(0.f), [&]() {
               for (const auto& opt : selectable) {
                 const bool is_sel = (opt.id == cur_id);
-                const std::wstring oname = utf::utf8ToWide(en ? opt.name_en : opt.name_zh);
-                const std::string raw_desc = en ? opt.desc_en : opt.desc_zh;
-                const std::wstring odesc =
-                    utf::utf8ToWide(raw_desc.empty() ? (en ? "No description." : "暂无描述。") : raw_desc);
+                const std::wstring oname = translateUtf8Pair(opt.name_zh, opt.name_en);
+                const std::wstring odesc = translateUtf8Pair(
+                    opt.desc_zh.empty() ? "暂无描述。" : opt.desc_zh,
+                    opt.desc_en.empty() ? "No description." : opt.desc_en);
 
                 el::ui::Key(std::hash<std::string>{}("composer_preset:" + opt.id), [&]() {
                   auto item_hover = el::ui::UseState(false);

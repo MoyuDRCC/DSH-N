@@ -2,6 +2,7 @@
 
 #include "base/time_utils.h"
 #include "base/utf.h"
+#include "ui/theme/i18n_catalog.h"
 
 #include <chrono>
 
@@ -175,7 +176,10 @@ bool InteractionGate::requestApproval(const agent::ToolPreExecuteContext& pre,
         if (wait->ready) return;
       }
       self->pending_approvals_[sid] = std::move(pa);
-      if (self->on_banner_) self->on_banner_(sid, L"等待审批工具执行…");
+      if (self->on_banner_) {
+        self->on_banner_(sid, std::wstring(I18nCatalog::shared().translate(
+                                   L"等待审批工具执行…", L"Waiting for tool approval…")));
+      }
     });
   }
 
@@ -280,10 +284,19 @@ agent::UserQuestionResponse InteractionGate::askQuestions(
       const bool is_cua = pq.isCuaFirstUse() || pq.isCuaApproval();
       self->pending_questions_[sid] = std::move(pq);
       if (self->on_banner_) {
-        self->on_banner_(sid, isGlobalInteractionSession(sid)
-                                  ? L"等待确认 SSH 主机密钥指纹…"
-                                  : (is_plan_review ? L"等待审阅执行方案…"
-                                                    : (is_cua ? L"等待确认自动电脑操作…" : L"等待回答澄清问题…")));
+        const wchar_t* zh = L"等待回答澄清问题…";
+        const wchar_t* en = L"Waiting for answers to clarifying questions…";
+        if (isGlobalInteractionSession(sid)) {
+          zh = L"等待确认 SSH 主机密钥指纹…";
+          en = L"Waiting to confirm the SSH host key fingerprint…";
+        } else if (is_plan_review) {
+          zh = L"等待审阅执行方案…";
+          en = L"Waiting to review the execution plan…";
+        } else if (is_cua) {
+          zh = L"等待确认自动电脑操作…";
+          en = L"Waiting to confirm computer use…";
+        }
+        self->on_banner_(sid, std::wstring(I18nCatalog::shared().translate(zh, en)));
       }
     });
   }

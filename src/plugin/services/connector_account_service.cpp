@@ -127,8 +127,8 @@ bool ConnectorAccountService::isSafeAuthorizationUrl(std::string_view url) noexc
   return low_host == "127.0.0.1" || low_host == "localhost" || low_host == "[::1]";
 }
 
-std::string ConnectorAccountService::actionFailedToastText(bool english) {
-  return english ? "The action did not finish. Try again." : "操作未完成，请重试";
+LocalizedText ConnectorAccountService::actionFailedToastText() {
+  return {"操作未完成，请重试", "The action did not finish. Try again."};
 }
 
 void ConnectorAccountService::collectFollowedEffectsLocked(Record& rec, PendingEffects& fx) {
@@ -154,7 +154,7 @@ void ConnectorAccountService::collectFollowedEffectsLocked(Record& rec, PendingE
       fx.toast_cb = toast_cb_;
       fx.emit_toast = true;
       fx.toast_success = true;
-      fx.toast_text = res.notice->resolve(english_);
+      fx.toast_text = *res.notice;
     }
   }
 }
@@ -311,12 +311,10 @@ Result<std::string> ConnectorAccountService::startOperation(std::string_view key
                                                             std::string_view op_kind) {
   std::function<Result<std::string>(std::string_view)> start_fn;
   ToastCallback fail_toast_cb;
-  bool english = false;
   std::optional<Error> pre_err;
   {
     std::scoped_lock lk(mu_);
     fail_toast_cb = toast_cb_;
-    english = english_;
     auto it = records_.find(std::string(key));
     if (it == records_.end()) {
       pre_err = Error::make(ErrorDomain::Internal, "ACCOUNT_NOT_FOUND",
@@ -333,7 +331,7 @@ Result<std::string> ConnectorAccountService::startOperation(std::string_view key
   }
 
   if (pre_err.has_value()) {
-    if (fail_toast_cb) fail_toast_cb(false, actionFailedToastText(english));
+    if (fail_toast_cb) fail_toast_cb(false, actionFailedToastText());
     return *pre_err;
   }
 
@@ -341,13 +339,11 @@ Result<std::string> ConnectorAccountService::startOperation(std::string_view key
   auto started = start_fn(op_kind);
   if (!started) {
     ToastCallback cb;
-    bool en = false;
     {
       std::scoped_lock lk(mu_);
       cb = toast_cb_;
-      en = english_;
     }
-    if (cb) cb(false, actionFailedToastText(en));
+    if (cb) cb(false, actionFailedToastText());
     return started.error();
   }
 
@@ -369,12 +365,10 @@ Result<std::string> ConnectorAccountService::startOperation(std::string_view key
 Result<void> ConnectorAccountService::cancelOperation(std::string_view key, std::string_view op_id) {
   std::function<Result<void>(std::string_view)> cancel_fn;
   ToastCallback fail_toast_cb;
-  bool english = false;
   std::optional<Error> pre_err;
   {
     std::scoped_lock lk(mu_);
     fail_toast_cb = toast_cb_;
-    english = english_;
     auto it = records_.find(std::string(key));
     if (it == records_.end()) {
       pre_err = Error::make(ErrorDomain::Internal, "ACCOUNT_NOT_FOUND",
@@ -385,7 +379,7 @@ Result<void> ConnectorAccountService::cancelOperation(std::string_view key, std:
   }
 
   if (pre_err.has_value()) {
-    if (fail_toast_cb) fail_toast_cb(false, actionFailedToastText(english));
+    if (fail_toast_cb) fail_toast_cb(false, actionFailedToastText());
     return *pre_err;
   }
   if (!cancel_fn) return Result<void>::success();
@@ -393,13 +387,11 @@ Result<void> ConnectorAccountService::cancelOperation(std::string_view key, std:
   auto res = cancel_fn(op_id);
   if (!res) {
     ToastCallback cb;
-    bool en = false;
     {
       std::scoped_lock lk(mu_);
       cb = toast_cb_;
-      en = english_;
     }
-    if (cb) cb(false, actionFailedToastText(en));
+    if (cb) cb(false, actionFailedToastText());
   }
   return res;
 }
@@ -445,11 +437,6 @@ void ConnectorAccountService::setUiNotify(std::function<void()> fn) {
 void ConnectorAccountService::setToastCallback(ToastCallback fn) {
   std::scoped_lock lk(mu_);
   toast_cb_ = std::move(fn);
-}
-
-void ConnectorAccountService::setEnglish(bool english) {
-  std::scoped_lock lk(mu_);
-  english_ = english;
 }
 
 }  // namespace dsh::plugin

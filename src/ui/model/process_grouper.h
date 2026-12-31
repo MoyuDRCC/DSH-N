@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/model/chat_models.h"
+#include "ui/model/model_i18n.h"
 
 #include <cstdint>
 #include <map>
@@ -42,10 +43,11 @@ struct ProcessGroupingOptions {
   std::string step_collapse_timing = "after_turn"; // "after_turn" | "next_input"
   std::string folded_replies = "all";              // "all" | "final_only"
   bool english = false;
+  TrFn tr;
 };
 
 // 运行时长向下取整秒数（最少 1 秒），支持小时/分/秒
-std::wstring formatRunDuration(int64_t ms, bool english);
+std::wstring formatRunDuration(int64_t ms, bool english, const TrFn& tr = {});
 
 // 两级过程折叠引擎：
 // - 一级 TurnProcess：覆盖所有已闭合轮次（耗时 / 已停止 / 失败），按内容与策略决定是否可折叠；

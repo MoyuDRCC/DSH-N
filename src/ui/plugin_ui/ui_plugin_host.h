@@ -38,6 +38,9 @@ struct ChatImportModalState;
 class PluginModalHost;
 class PluginUiGateway;
 
+// 当前界面语言归一化码（zh/en/ja/es/fr/de/ru/pt），用于向插件网关与槽位网关传递完整语言集合。
+std::string currentUiLanguageCode();
+
 // 窄桥接接口：切断 UI 插件宿主对巨石 AppController 的反向编译耦合
 class IUiHostBridge {
 public:

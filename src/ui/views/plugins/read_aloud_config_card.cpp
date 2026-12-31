@@ -150,13 +150,9 @@ void renderReadAloudConfigCard(const std::shared_ptr<AppController>& ctrl,
       patch["voice"] = snap.voice;
     }
 
-    static const std::vector<el::ui::SelectOption> kVoiceZh = {
-        {L"海星（女声）", L"stella"},
-        {L"暗潮（男声）", L"tide"},
-    };
-    static const std::vector<el::ui::SelectOption> kVoiceEn = {
-        {L"Stella (female)", L"stella"},
-        {L"Tide (male)", L"tide"},
+    const std::vector<el::ui::SelectOption> voice_opts = {
+        {std::wstring(ctrl->tr(L"海星（女声）", L"Stella (female)")), L"stella"},
+        {std::wstring(ctrl->tr(L"暗潮（男声）", L"Tide (male)")), L"tide"},
     };
 
     auto onDiscard = [draft_st, svc, cur_sig, eff_voice]() mutable {
@@ -207,7 +203,7 @@ void renderReadAloudConfigCard(const std::shared_ptr<AppController>& ctrl,
         el::ui::Row(el::Mod().fillMaxWidth().gapSize(10.f).alignItems(el::Align::Center), [&]() {
           el::ui::Key(pluginFormKeyHash("read_aloud:voice_sel"), [&]() {
             el::ui::SelectProps sp;
-            sp.options = en ? &kVoiceEn : &kVoiceZh;
+            sp.options = &voice_opts;
             sp.value = utf::utf8ToWide(snap.voice);
             sp.onChange = [draft_st, svc](std::wstring v) mutable {
               if (svc && svc->snapshot().sampling) svc->stop();

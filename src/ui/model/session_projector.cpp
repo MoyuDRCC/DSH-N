@@ -81,42 +81,44 @@ std::string stripWorkspacePrefixUtf8(std::string_view path, std::string_view ws_
   return norm_p;
 }
 
-std::wstring formatSubagentSettledTitle(std::string_view reason, bool en) {
-  if (reason == "completed") return en ? L"Subagent run completed" : L"子智能体已完成任务";
-  if (reason == "aborted") return en ? L"Subagent run stopped" : L"子智能体任务已停止";
-  if (reason == "error") return en ? L"Subagent run failed" : L"子智能体执行失败";
-  if (reason == "max-tokens") return en ? L"Subagent reached the token limit" : L"子智能体已达 token 上限";
-  if (reason == "refusal") return en ? L"Subagent declined the task" : L"子智能体拒绝执行";
-  if (reason.empty()) return en ? L"Subtask status updated" : L"子任务状态更新";
-  return en ? L"Subagent run ended unexpectedly" : L"子智能体异常结束";
+std::wstring formatSubagentSettledTitle(std::string_view reason, bool en, const TrFn& tr) {
+  if (reason == "completed") return trText(tr, en, L"子智能体已完成任务", L"Subagent run completed");
+  if (reason == "aborted") return trText(tr, en, L"子智能体任务已停止", L"Subagent run stopped");
+  if (reason == "error") return trText(tr, en, L"子智能体执行失败", L"Subagent run failed");
+  if (reason == "max-tokens") return trText(tr, en, L"子智能体已达 token 上限", L"Subagent reached the token limit");
+  if (reason == "refusal") return trText(tr, en, L"子智能体拒绝执行", L"Subagent declined the task");
+  if (reason.empty()) return trText(tr, en, L"子任务状态更新", L"Subtask status updated");
+  return trText(tr, en, L"子智能体异常结束", L"Subagent run ended unexpectedly");
 }
 
-std::wstring formatTurnTriggerTitle(std::string_view k, bool en) {
-  if (k == "goal") return en ? L"Goal check" : L"目标推进";
-  if (k == "agent-message") return en ? L"Task message received" : L"收到任务消息";
-  if (k == "team-message") return en ? L"Team message received" : L"收到团队消息";
-  if (k == "subagent-settled" || k == "subagent-notification") return en ? L"Subtask status updated" : L"子任务状态更新";
-  if (k == "tool-jobs") return en ? L"Background task updated" : L"后台任务状态更新";
-  if (k == "cordis-host-runner") return en ? L"Plugin status updated" : L"插件状态更新";
-  if (k == "schedule") return en ? L"Automation task" : L"自动化任务";
-  if (k == "subagent") return en ? L"Subagent update" : L"子代理汇报";
-  if (k == "team") return en ? L"Team message" : L"团队协作通知";
-  if (k == "job") return en ? L"Background task updated" : L"后台任务状态更新";
-  if (k == "github") return en ? L"GitHub event" : L"GitHub 事件";
-  if (k == "webhook") return en ? L"Webhook" : L"Webhook 触发";
-  if (k == "plugin") return en ? L"Plugin status updated" : L"插件状态更新";
-  if (k == "request") return en ? L"External request" : L"外部请求";
-  if (k == "session-auto-resume") return en ? L"Auto resume" : L"自动续跑";
-  if (k == "im") return en ? L"IM message" : L"外部 IM 消息";
-  if (k == "continue" || k == "continuation" || k == "retry") return en ? L"Continuation" : L"继续生成";
-  return en ? L"Triggered turn" : L"自动唤醒轮次";
+std::wstring formatTurnTriggerTitle(std::string_view k, bool en, const TrFn& tr) {
+  if (k == "goal") return trText(tr, en, L"目标推进", L"Goal check");
+  if (k == "agent-message") return trText(tr, en, L"收到任务消息", L"Task message received");
+  if (k == "team-message") return trText(tr, en, L"收到团队消息", L"Team message received");
+  if (k == "subagent-settled" || k == "subagent-notification") {
+    return trText(tr, en, L"子任务状态更新", L"Subtask status updated");
+  }
+  if (k == "tool-jobs") return trText(tr, en, L"后台任务状态更新", L"Background task updated");
+  if (k == "cordis-host-runner") return trText(tr, en, L"插件状态更新", L"Plugin status updated");
+  if (k == "schedule") return trText(tr, en, L"自动化任务", L"Automation task");
+  if (k == "subagent") return trText(tr, en, L"子代理汇报", L"Subagent update");
+  if (k == "team") return trText(tr, en, L"团队协作通知", L"Team message");
+  if (k == "job") return trText(tr, en, L"后台任务状态更新", L"Background task updated");
+  if (k == "github") return trText(tr, en, L"GitHub 事件", L"GitHub event");
+  if (k == "webhook") return trText(tr, en, L"Webhook 触发", L"Webhook");
+  if (k == "plugin") return trText(tr, en, L"插件状态更新", L"Plugin status updated");
+  if (k == "request") return trText(tr, en, L"外部请求", L"External request");
+  if (k == "session-auto-resume") return trText(tr, en, L"自动续跑", L"Auto resume");
+  if (k == "im") return trText(tr, en, L"外部 IM 消息", L"IM message");
+  if (k == "continue" || k == "continuation" || k == "retry") return trText(tr, en, L"继续生成", L"Continuation");
+  return trText(tr, en, L"自动唤醒轮次", L"Triggered turn");
 }
 
 SessionViewProjector::SessionViewProjector() : SessionViewProjector(Options{}) {}
 
 SessionViewProjector::SessionViewProjector(Options opts)
-    : opts_(std::move(opts)),
-      traj_proj_(opts_.workspace_utf8, opts_.english),
+   : opts_(std::move(opts)),
+      traj_proj_(opts_.workspace_utf8, opts_.english, opts_.tr),
       seen_initial_system_prompt_(opts_.skip_initial_system_prompt),
       max_human_turn_(opts_.forced_max_human_turn),
       recorded_preset_(opts_.initial_header_preset),
@@ -169,9 +171,9 @@ void SessionViewProjector::ensureToolCallItem(uint64_t seq,
         ToolCardProjector::populateToolItem(tool_name, raw_args, call_id, opts_.workspace_utf8,
                                             opts_.english, opts_.tools, diffs, meta, existing,
                                             session_todos_, turns_[turn_num].deliverables,
-                                            turns_[turn_num].changed_files);
+                                            turns_[turn_num].changed_files, opts_.tr);
         if (tool_name == "run_code" || tool_name == "cua_run_code") {
-          ptc_agg_.attachToRunCodeItem(call_id, raw_args, opts_.english, existing);
+          ptc_agg_.attachToRunCodeItem(call_id, raw_args, opts_.english, existing, opts_.tr);
         }
       }
       return;
@@ -192,9 +194,9 @@ void SessionViewProjector::ensureToolCallItem(uint64_t seq,
   ToolCardProjector::populateToolItem(tool_name, raw_args, call_id, opts_.workspace_utf8,
                                       opts_.english, opts_.tools, diffs, meta, item,
                                       session_todos_, turns_[turn_num].deliverables,
-                                      turns_[turn_num].changed_files);
+                                      turns_[turn_num].changed_files, opts_.tr);
   if (tool_name == "run_code" || tool_name == "cua_run_code") {
-    ptc_agg_.attachToRunCodeItem(call_id, raw_args, opts_.english, item);
+    ptc_agg_.attachToRunCodeItem(call_id, raw_args, opts_.english, item, opts_.tr);
   }
   if (!call_id.empty() && subagent_idx_by_call_.contains(call_id)) {
     const size_t sidx = subagent_idx_by_call_[call_id];
@@ -223,7 +225,7 @@ void SessionViewProjector::flushPendingAttemptAsInterrupted(int turn_num, uint64
     r.turn = turn_num;
     r.step = pending_attempt_.step;
     r.kind = ChatDisplayItem::Kind::Reasoning;
-    r.title = en ? L"Think" : L"思考";
+    r.title = trText(opts_.tr, en, L"思考", L"Think");
     // 中断思考同样提取首个非空行并剥离粗体标记
     std::string r_preview;
     {
@@ -302,7 +304,7 @@ void SessionViewProjector::emitTurnTailIfNeeded(int turn_num, uint64_t end_seq, 
   // interrupted 结束与缺失 turn/end 的崩溃中断轮仍禁用。
   tail.can_fork_turn = ta.turn_end_seq.has_value() && ta.has_asst_reply && !ta.end_interrupted;
   tail.ends_with_response = ta.has_asst_reply && !ta.has_post_prose_block && !ta.hit_max_tokens;
-  tail.timestamp_label = formatTimestampLabel(ta.end_ms > 0 ? ta.end_ms : ta.start_ms, opts_.english);
+  tail.timestamp_label = formatTimestampLabel(ta.end_ms > 0 ? ta.end_ms : ta.start_ms, opts_.english, opts_.tr);
   tail.changed_files.reserve(ta.changed_files.size());
   for (auto& [_, cf] : ta.changed_files) {
     tail.changed_files.push_back(std::move(cf));

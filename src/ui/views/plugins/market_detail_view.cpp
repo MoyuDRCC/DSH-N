@@ -16,8 +16,8 @@ void renderMarketEntryDetailPage(const std::shared_ptr<AppController>& ctrl,
                                  el::State<std::optional<plugin::MarketCatalogEntry>> confirm_install_entry) {
   el::ui::Key(pluginFormKeyHash("mkt_detail:" + entry.id), [&]() {
     const bool en = ctrl->isEnglish();
-    const std::wstring title = utf::utf8ToWide(en ? entry.name_en : entry.name_zh);
-    const std::wstring desc = utf::utf8ToWide(en ? entry.desc_en : entry.desc_zh);
+    const std::wstring title = translateUtf8Pair(entry.name_zh, entry.name_en);
+    const std::wstring desc = translateUtf8Pair(entry.desc_zh, entry.desc_en);
     const std::string ver = entry.bundle_manifest.value("version", std::string{"1.0.0"});
     const std::string pkg = entry.bundle_manifest.value("package_name", entry.id);
     const std::string icon = entry.bundle_manifest.value("icon", std::string{"puzzle"});

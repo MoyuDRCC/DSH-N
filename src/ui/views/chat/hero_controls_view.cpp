@@ -167,15 +167,15 @@ std::unordered_map<std::string, std::wstring> buildDistinguishingSuffixes(
   return out;
 }
 
-std::wstring_view effortDisplayLabel(std::string_view effort, bool en) noexcept {
-  if (effort.empty()) return en ? L"Provider default" : L"提供商默认";
-  if (effort == "off") return en ? L"Off" : L"关闭";
-  if (effort == "minimal") return en ? L"Minimal" : L"极低";
-  if (effort == "low") return en ? L"Low" : L"低";
-  if (effort == "medium") return en ? L"Medium" : L"中";
-  if (effort == "high") return en ? L"High" : L"高";
-  if (effort == "xhigh") return en ? L"Extra High" : L"超高";
-  if (effort == "max") return en ? L"Max" : L"极高";
+std::wstring_view effortDisplayLabel(std::string_view effort, const std::shared_ptr<AppController>& ctrl) {
+  if (effort.empty()) return ctrl->tr(L"提供商默认", L"Provider default");
+  if (effort == "off") return ctrl->tr(L"关闭", L"Off");
+  if (effort == "minimal") return ctrl->tr(L"极低", L"Minimal");
+  if (effort == "low") return ctrl->tr(L"低", L"Low");
+  if (effort == "medium") return ctrl->tr(L"中", L"Medium");
+  if (effort == "high") return ctrl->tr(L"高", L"High");
+  if (effort == "xhigh") return ctrl->tr(L"超高", L"Extra High");
+  if (effort == "max") return ctrl->tr(L"极高", L"Max");
   return {};
 }
 
@@ -613,13 +613,12 @@ float measureModelEffortPickerWidth(const std::shared_ptr<AppController>& ctrl, 
   // 触发芯片内边距 8×2 + 15px 图标 + 4px 间距 + 11px 下拉箭头（紧凑态保留下拉箭头）
   if (compact) return 16.f + 15.f + 4.f + 11.f;
 
-  const bool en = ctrl->isEnglish();
   const std::wstring cur_model_name = ctrl->currentModelDisplayName();
   std::wstring cur_badge_text;
   std::string cur_badge_tone;
   const bool has_cur_badge = ctrl->currentModelBadge(cur_badge_text, cur_badge_tone);
   const auto cur_sel = ctrl->activeModelSelection();
-  const std::wstring_view cur_effort_lbl = effortDisplayLabel(cur_sel.reasoning_effort, en);
+  const std::wstring_view cur_effort_lbl = effortDisplayLabel(cur_sel.reasoning_effort, ctrl);
 
   float w = 16.f + 11.f;
   if (has_cur_badge && !cur_badge_text.empty()) {
@@ -644,7 +643,6 @@ float measureModelEffortPickerWidth(const std::shared_ptr<AppController>& ctrl, 
 void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
                              const DshPalette& pal,
                              bool compact) {
-  const bool en = ctrl->isEnglish();
   const std::wstring cur_model_name = ctrl->currentModelDisplayName();
   std::wstring cur_badge_text;
   std::string cur_badge_tone;
@@ -653,7 +651,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
   const std::string cur_provider = cur_sel.provider;
   const std::string cur_model = cur_sel.model;
   const std::string cur_effort = cur_sel.reasoning_effort;
-  const std::wstring_view cur_effort_lbl = effortDisplayLabel(cur_effort, en);
+  const std::wstring_view cur_effort_lbl = effortDisplayLabel(cur_effort, ctrl);
 
   el::ui::Key(0xD512u, [&]() {
     auto open_st = el::ui::UseState(false);
@@ -968,7 +966,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
                       ctrl->setReasoningEffort({});
                     },
                     [&]() {
-                      emitMenuText(effortDisplayLabel("", en), 13.f, el::Tk::kColorTextPrimary,
+                      emitMenuText(effortDisplayLabel("", ctrl), 13.f, el::Tk::kColorTextPrimary,
                                    400, false, false, el::Mod().growWeight(1.f));
                       if (def_sel) renderVecIcon(L"check", 14.f, pal.text_primary);
                     });
@@ -976,7 +974,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
               for (const auto& eo : ctrl->effortSelectOptions()) {
                 const std::string val_u8 = utf::wideToUtf8(eo.value);
                 const bool is_sel = (val_u8 == cur_effort);
-                const std::wstring_view nice_lbl = effortDisplayLabel(val_u8, en);
+                const std::wstring_view nice_lbl = effortDisplayLabel(val_u8, ctrl);
                 renderMenuRow(
                     false, false, pal, 34.f,
                     [ctrl, hide_fn, val_u8]() {

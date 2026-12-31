@@ -189,8 +189,8 @@ void renderDockGuideTab(const std::shared_ptr<AppController>& ctrl,
             // 4. 已钉选插件标签卡（时间线使用 TimelineIcon + 任务树与定时报告副文）
             for (const auto& pt : plugin_tabs) {
               if (!ctrl->isGuideCardPinned(pt.kind)) continue;
-              const std::wstring title = ctrl->isEnglish() ? pt.title_en : pt.title_zh;
-              const std::wstring desc = ctrl->isEnglish() ? pt.desc_en : pt.desc_zh;
+              const std::wstring title = std::wstring(ctrl->tr(pt.title_zh.c_str(), pt.title_en.c_str()));
+              const std::wstring desc = std::wstring(ctrl->tr(pt.desc_zh.c_str(), pt.desc_en.c_str()));
               const el::Color ic_col = (pt.icon == DshIcon::CubePlaceholder) ? pal.text_tertiary : pal.text_secondary;
               renderGuideCard(
                   pt.icon, ic_col, desc, {},
@@ -281,7 +281,7 @@ void renderDockGuideTab(const std::shared_ptr<AppController>& ctrl,
                           [ctrl, owner_pane]() { ctrl->forkSideSession({}, owner_pane); });
                     }
                     for (const auto& pt : plugin_tabs) {
-                      const std::wstring lbl = ctrl->isEnglish() ? pt.title_en : pt.title_zh;
+                      const std::wstring lbl = std::wstring(ctrl->tr(pt.title_zh.c_str(), pt.title_en.c_str()));
                       renderMoreToolRow(
                           pt.kind, pt.icon, pal.text_secondary, lbl,
                           [ctrl, k = pt.kind, lbl, owner_pane, tid = tab.id]() {

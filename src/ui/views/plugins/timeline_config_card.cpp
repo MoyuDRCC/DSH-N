@@ -300,8 +300,8 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
 
     // 报告语言选项（10 语种：ui/chat/en/zh-CN/ja/es/fr/de/ru/pt）与 0..3 位小数精度
     const std::vector<el::ui::SelectOption> lang_opts = {
-        {en ? L"Follow app" : L"跟随应用", L"ui"},
-        {en ? L"Follow chat" : L"跟随对话", L"chat"},
+        {std::wstring(ctrl->tr(L"跟随应用", L"Follow app")), L"ui"},
+        {std::wstring(ctrl->tr(L"跟随对话", L"Follow chat")), L"chat"},
         {L"English", L"en"},
         {L"简体中文", L"zh-CN"},
         {L"日本語", L"ja"},
@@ -313,8 +313,8 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
     };
     const std::vector<el::ui::SelectOption> dec_opts = {{L"0", L"0"}, {L"1", L"1"}, {L"2", L"2"}, {L"3", L"3"}};
     const std::vector<el::ui::SelectOption> unit_opts = {
-        {en ? L"min" : L"分钟", L"minute"},
-        {en ? L"hour" : L"小时", L"hour"},
+        {std::wstring(ctrl->tr(L"分钟", L"min")), L"minute"},
+        {std::wstring(ctrl->tr(L"小时", L"hour")), L"hour"},
     };
 
     el::ui::Column(
@@ -323,14 +323,14 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
         [&]() {
           // 顶部栏：标题 + 保存状态 + 放弃更改 + 保存更改
           el::ui::Row(el::Mod().fillMaxWidth().gapSize(10.f).alignItems(el::Align::Center), [&]() {
-            emitCfgTxt(en ? L"Timeline settings" : L"时间线设置", 15.f, 600, el::Tk::kColorTextPrimary,
+            emitCfgTxt(ctrl->tr(L"时间线设置", L"Timeline settings"), 15.f, 600, el::Tk::kColorTextPrimary,
                        el::Mod().growWeight(1.f));
             const std::wstring status_txt = dirty
-                ? (en ? L"Unsaved changes" : L"有未保存的更改")
-                : (snap.just_saved ? (en ? L"Saved" : L"已保存") : (en ? L"All changes saved" : L"设置已是最新"));
+                ? std::wstring(ctrl->tr(L"有未保存的更改", L"Unsaved changes"))
+                : std::wstring(snap.just_saved ? (ctrl->tr(L"已保存", L"Saved")) : (ctrl->tr(L"设置已是最新", L"All changes saved")));
             emitCfgTxt(status_txt, 12.f, 400, el::Tk::kColorTextSecondary);
             if (dirty) {
-              el::ui::ButtonProps disc{en ? L"Discard" : L"放弃更改"};
+              el::ui::ButtonProps disc{ctrl->tr(L"放弃更改", L"Discard")};
               disc.size = el::ControlSize::Sm;
               disc.onClick = [draft_st, loaded, cur_sig]() mutable {
                 auto d = draft_st.peek();
@@ -341,7 +341,7 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
               el::ui::Button(disc);
             }
             renderPrimaryActionBtn(
-                pal, en ? L"Save changes" : L"保存更改", !dirty || invalid,
+                pal, ctrl->tr(L"保存更改", L"Save changes"), !dirty || invalid,
                 [ctrl, draft_st, snap, parsed_reminder, parsed_periods, cur_sum_u8, cur_lps_u8, cur_task_u8]() mutable {
                   nlohmann::json patch = {
                       {"language", snap.language},
@@ -366,13 +366,12 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
           // ---- 分区 1：进度显示（语言 / 小数位数 / 分段进度条）----
           el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_hairline));
           el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
-            emitCfgTxt(en ? L"Progress display" : L"进度显示", 14.f, 500, el::Tk::kColorTextPrimary);
+            emitCfgTxt(ctrl->tr(L"进度显示", L"Progress display"), 14.f, 500, el::Tk::kColorTextPrimary);
             el::ui::Row(el::Mod().fillMaxWidth().gapSize(20.f).alignItems(el::Align::Start), [&]() {
               el::ui::Column(el::Mod().growWeight(1.2f).gapSize(6.f), [&]() {
                 renderOptionLabelWithHelp(
-                    en ? L"Task and report language" : L"任务与报告语言",
-                    en ? L"Applies to new task text and reports. Follow app uses the Harness display language. Follow chat lets the agent choose the language from the conversation."
-                       : L"用于新任务文本和报告。跟随应用时使用 Harness 的界面语言，跟随对话时由智能体根据对话选择语言",
+                    ctrl->tr(L"任务与报告语言", L"Task and report language"),
+                    ctrl->tr(L"用于新任务文本和报告。跟随应用时使用 Harness 的界面语言，跟随对话时由智能体根据对话选择语言", L"Applies to new task text and reports. Follow app uses the Harness display language. Follow chat lets the agent choose the language from the conversation."),
                     pal);
                 el::ui::Key(tcHash("tl_cfg_lang"), [&]() {
                   el::ui::SelectProps sp;
@@ -387,8 +386,8 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
 
               el::ui::Column(el::Mod().growWeight(0.8f).gapSize(6.f), [&]() {
                 renderOptionLabelWithHelp(
-                    en ? L"Progress decimal places" : L"进度小数位数",
-                    en ? L"Sets the number of decimal places shown for progress." : L"设置进度显示的小数位数",
+                    ctrl->tr(L"进度小数位数", L"Progress decimal places"),
+                    ctrl->tr(L"设置进度显示的小数位数", L"Sets the number of decimal places shown for progress."),
                     pal);
                 el::ui::Key(tcHash("tl_cfg_dec"), [&]() {
                   el::ui::SelectProps sp;
@@ -404,9 +403,8 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
 
               el::ui::Column(el::Mod().growWeight(1.f).gapSize(6.f), [&]() {
                 renderOptionLabelWithHelp(
-                    en ? L"Segmented progress bar" : L"分段进度条",
-                    en ? L"Shows completed, active, pending and blocked work as separate parts of the progress bar."
-                       : L"在进度条中分别显示已完成、进行中、待开始和已阻塞的工作",
+                    ctrl->tr(L"分段进度条", L"Segmented progress bar"),
+                    ctrl->tr(L"在进度条中分别显示已完成、进行中、待开始和已阻塞的工作", L"Shows completed, active, pending and blocked work as separate parts of the progress bar."),
                     pal);
                 el::ui::Row(el::Mod().fixedHeight(34.f).alignItems(el::Align::Center), [&]() {
                   el::ui::Key(tcHash("tl_cfg_seg"), [&]() {
@@ -425,13 +423,12 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
           // ---- 分区 2：任务跟踪（替代待办清单 / 自动打开侧栏 / 提醒更新步数）----
           el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_hairline));
           el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
-            emitCfgTxt(en ? L"Task tracking" : L"任务跟踪", 14.f, 500, el::Tk::kColorTextPrimary);
+            emitCfgTxt(ctrl->tr(L"任务跟踪", L"Task tracking"), 14.f, 500, el::Tk::kColorTextPrimary);
             el::ui::Row(el::Mod().fillMaxWidth().gapSize(20.f).alignItems(el::Align::Start), [&]() {
               el::ui::Column(el::Mod().growWeight(1.f).gapSize(6.f), [&]() {
                 renderOptionLabelWithHelp(
-                    en ? L"Replace Todo tools (recommended)" : L"替代待办清单（推荐）",
-                    en ? L"Uses Timeline task trees in place of Todo tools in this profile."
-                       : L"在当前配置的会话中，用时间线任务树替代待办工具",
+                    ctrl->tr(L"替代待办清单（推荐）", L"Replace Todo tools (recommended)"),
+                    ctrl->tr(L"在当前配置的会话中，用时间线任务树替代待办工具", L"Uses Timeline task trees in place of Todo tools in this profile."),
                     pal);
                 el::ui::Row(el::Mod().fixedHeight(34.f).alignItems(el::Align::Center), [&]() {
                   el::ui::Key(tcHash("tl_cfg_todo"), [&]() {
@@ -447,9 +444,8 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
 
               el::ui::Column(el::Mod().growWeight(1.f).gapSize(6.f), [&]() {
                 renderOptionLabelWithHelp(
-                    en ? L"Auto-open sidebar" : L"自动打开侧栏",
-                    en ? L"Opens the sidebar when the first task tree appears in a session and the window is wider than 768 px. You can still open it from the progress bar."
-                       : L"窗口宽度超过 768 像素时，会话中出现第一棵任务树会自动打开侧栏。也可从进度条手动打开。",
+                    ctrl->tr(L"自动打开侧栏", L"Auto-open sidebar"),
+                    ctrl->tr(L"窗口宽度超过 768 像素时，会话中出现第一棵任务树会自动打开侧栏。也可从进度条手动打开。", L"Opens the sidebar when the first task tree appears in a session and the window is wider than 768 px. You can still open it from the progress bar."),
                     pal);
                 el::ui::Row(el::Mod().fixedHeight(34.f).alignItems(el::Align::Center), [&]() {
                   el::ui::Key(tcHash("tl_cfg_auto"), [&]() {
@@ -465,9 +461,8 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
 
               el::ui::Column(el::Mod().growWeight(1.f).gapSize(6.f), [&]() {
                 renderOptionLabelWithHelp(
-                    en ? L"Task update reminder" : L"提醒智能体更新进度",
-                    en ? L"Reminds the agent after this many consecutive steps in a turn without a successful task update."
-                       : L"智能体在同一轮中连续这么多步未成功更新任务时，会收到更新提醒",
+                    ctrl->tr(L"提醒智能体更新进度", L"Task update reminder"),
+                    ctrl->tr(L"智能体在同一轮中连续这么多步未成功更新任务时，会收到更新提醒", L"Reminds the agent after this many consecutive steps in a turn without a successful task update."),
                     pal);
                 el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
                   el::ui::Key(tcHash("tl_cfg_rem"), [&]() {
@@ -479,7 +474,7 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
                     };
                     el::ui::Input(ip, el::Mod().fixedWidth(84.f));
                   });
-                  emitCfgTxt(en ? L"iterations" : L"步", 12.5f, 400, el::Tk::kColorTextSecondary);
+                  emitCfgTxt(ctrl->tr(L"步", L"iterations"), 12.5f, 400, el::Tk::kColorTextSecondary);
                 });
               });
             });
@@ -491,9 +486,8 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
                     .border(pal.danger.withAlpha(0.30f), 1.f).radius(8.f).padding(12.f, 9.f),
                 [&]() {
                   const std::wstring err_txt = invalid_reminder
-                      ? (en ? L"Use a positive whole number of iterations." : L"步数须为正整数")
-                      : (en ? L"Use increasing periods of at least one minute and at most seven days (first level: at most one day). The global prompt must have 1–32,768 characters."
-                            : L"间隔须至少一分钟、逐层递增，且不超过七天（第 1 层最多一天）。所有层级的报告要求须为 1–32,768 字符");
+                      ? std::wstring(ctrl->tr(L"步数须为正整数", L"Use a positive whole number of iterations."))
+                      : std::wstring(ctrl->tr(L"间隔须至少一分钟、逐层递增，且不超过七天（第 1 层最多一天）。所有层级的报告要求须为 1–32,768 字符", L"Use increasing periods of at least one minute and at most seven days (first level: at most one day). The global prompt must have 1–32,768 characters."));
                   emitCfgTxt(err_txt, 12.f, 400, el::Tk::kColorDanger);
                 });
           }
@@ -501,12 +495,11 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
           // ---- 分区 3：定时报告（总开关 + 1~5 层级递增周期编辑器 + 全局/分层报告提示词）----
           el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_hairline));
           el::ui::Column(el::Mod().fillMaxWidth().gapSize(14.f), [&]() {
-            emitCfgTxt(en ? L"Timed reports" : L"定时报告", 14.f, 500, el::Tk::kColorTextPrimary);
+            emitCfgTxt(ctrl->tr(L"定时报告", L"Timed reports"), 14.f, 500, el::Tk::kColorTextPrimary);
             el::ui::Column(el::Mod().gapSize(6.f), [&]() {
               renderOptionLabelWithHelp(
-                  en ? L"Generate timed reports" : L"生成定时报告",
-                  en ? L"Reports are written in the background by the session's model and use extra tokens. Saved reports stay available when this is off."
-                     : L"开启后会用当前会话的模型在后台额外生成报告，会消耗额度。关闭后仍可查看已生成的报告",
+                  ctrl->tr(L"生成定时报告", L"Generate timed reports"),
+                  ctrl->tr(L"开启后会用当前会话的模型在后台额外生成报告，会消耗额度。关闭后仍可查看已生成的报告", L"Reports are written in the background by the session's model and use extra tokens. Saved reports stay available when this is off."),
                   pal);
               el::ui::Key(tcHash("tl_cfg_rep_en"), [&]() {
                 el::ui::SwitchProps sw;
@@ -522,9 +515,8 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
               // 左侧：报告层级周期配置列
               el::ui::Column(el::Mod().fixedWidth(332.f).gapSize(8.f), [&]() {
                 renderOptionLabelWithHelp(
-                    en ? L"Report hierarchy" : L"报告层级",
-                    en ? L"Minimum elapsed intervals must increase. Due work is reported when the session is active; higher levels combine complete reports."
-                       : L"每一层的间隔要比上一层长。到了间隔且智能体正在工作时生成一份报告，上一层报告由下一层已生成的报告合并而成",
+                    ctrl->tr(L"报告层级", L"Report hierarchy"),
+                    ctrl->tr(L"每一层的间隔要比上一层长。到了间隔且智能体正在工作时生成一份报告，上一层报告由下一层已生成的报告合并而成", L"Minimum elapsed intervals must increase. Due work is reported when the session is active; higher levels combine complete reports."),
                     pal);
 
                 // 全局提示词选择卡
@@ -539,8 +531,8 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
                       draft_st.set(std::move(d));
                     }),
                     [&]() {
-                      emitCfgTxt(en ? L"Instructions for all levels" : L"所有层级的报告要求", 13.f, 500, el::Tk::kColorTextPrimary);
-                      emitCfgTxt(en ? L"Instructions for task progress summaries at every level." : L"每一层报告都会用到这段要求",
+                      emitCfgTxt(ctrl->tr(L"所有层级的报告要求", L"Instructions for all levels"), 13.f, 500, el::Tk::kColorTextPrimary);
+                      emitCfgTxt(ctrl->tr(L"每一层报告都会用到这段要求", L"Instructions for task progress summaries at every level."),
                                  11.5f, 400, el::Tk::kColorTextSecondary);
                     });
 
@@ -579,7 +571,7 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
                                 el::ui::Column(el::Mod().gapSize(2.f), [&]() {
                                   emitCfgTxt(formatTimelinePeriod(std::max<int64_t>(kMinuteMs, shown_ms), en),
                                              12.5f, 600, el::Tk::kColorTextPrimary, {}, true);
-                                  emitCfgTxt((en ? L"Level " : L"层级 ") + std::to_wstring(idx + 1),
+                                  emitCfgTxt(std::wstring(ctrl->tr(L"层级 ", L"Level ")) + std::to_wstring(idx + 1),
                                              11.f, 400, el::Tk::kColorTextSecondary);
                                 });
                               });
@@ -621,7 +613,7 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
                             el::ui::Select(usp, el::Mod().fixedWidth(72.f));
                           });
 
-                          renderDshTooltip(en ? L"Delete level" : L"删除层级", el::Placement::AboveCenter, [&]() {
+                          renderDshTooltip(ctrl->tr(L"删除层级", L"Delete level"), el::Placement::AboveCenter, [&]() {
                             renderHoverSurface(
                                 el::LayoutKind::Row,
                                 el::Mod().fixedWidth(28.f).fixedHeight(28.f).alignItems(el::Align::Center)
@@ -672,7 +664,7 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
                     }) : el::EventFn{},
                     [&]() {
                       renderDshIcon(DshIcon::PlusThin, 15.f, can_add ? pal.text_secondary : pal.text_muted);
-                      emitCfgTxt(en ? L"Add level" : L"添加层级", 12.f, 500,
+                      emitCfgTxt(ctrl->tr(L"添加层级", L"Add level"), 12.f, 500,
                                  can_add ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPlaceholder);
                     },
                     el::Color(0u), false, !can_add);
@@ -684,20 +676,19 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
                     ? snap.summary_prompt
                     : (sel_lvl < static_cast<int>(snap.level_prompts.size()) ? snap.level_prompts[static_cast<size_t>(sel_lvl)] : std::wstring{});
                 const std::wstring ed_title = (sel_lvl < 0)
-                    ? (en ? L"Instructions for all levels" : L"所有层级的报告要求")
-                    : ((en ? L"Level " : L"层级 ") + std::to_wstring(sel_lvl + 1) + L" · " +
+                    ? std::wstring(ctrl->tr(L"所有层级的报告要求", L"Instructions for all levels"))
+                    : (std::wstring(ctrl->tr(L"层级 ", L"Level ")) + std::to_wstring(sel_lvl + 1) + L" · " +
                        formatTimelinePeriod(std::max<int64_t>(kMinuteMs, parsed_periods[static_cast<size_t>(sel_lvl)]), en) +
-                       (en ? L" additional instructions" : L" 附加要求"));
+                       std::wstring(ctrl->tr(L" 附加要求", L" additional instructions")));
 
                 el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
                   emitCfgTxt(ed_title, 13.5f, 500, el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f));
                   renderDshTooltip(
-                      sel_lvl < 0 ? (en ? L"Restore default" : L"恢复默认")
-                                  : (en ? L"Clear this level's extra instructions and keep the global prompt."
-                                        : L"清除这一层的附加要求，保留所有层级的要求"),
+                      sel_lvl < 0 ? (ctrl->tr(L"恢复默认", L"Restore default"))
+                                  : (ctrl->tr(L"清除这一层的附加要求，保留所有层级的要求", L"Clear this level's extra instructions and keep the global prompt.")),
                       el::Placement::AboveEnd,
                       [&]() {
-                        el::ui::ButtonProps rb{en ? L"Restore default" : L"恢复默认"};
+                        el::ui::ButtonProps rb{ctrl->tr(L"恢复默认", L"Restore default")};
                         rb.size = el::ControlSize::Sm;
                         rb.onClick = [mutateDraft, sel_lvl]() mutable {
                           mutateDraft([&](TimelineSettingsDraft& d) {
@@ -710,10 +701,8 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
                 });
 
                 emitCfgTxt(sel_lvl < 0
-                               ? (en ? L"Keep progress short and useful. Summaries run in the background with the session's provider and model."
-                                     : L"这段要求决定报告侧重什么。报告在后台使用当前会话的提供商和模型生成")
-                               : (en ? L"Optional additions to the global prompt. The first level uses task context; higher levels use child summaries."
-                                     : L"可选。第 1 层根据对话内容写报告，更高层根据下一层的报告写"),
+                               ? (ctrl->tr(L"这段要求决定报告侧重什么。报告在后台使用当前会话的提供商和模型生成", L"Keep progress short and useful. Summaries run in the background with the session's provider and model."))
+                               : (ctrl->tr(L"可选。第 1 层根据对话内容写报告，更高层根据下一层的报告写", L"Optional additions to the global prompt. The first level uses task context; higher levels use child summaries.")),
                            11.5f, 400, el::Tk::kColorTextSecondary);
 
                 el::ui::Key(tcHash("tl_cfg_sp:" + std::to_string(sel_lvl)), [&]() {
@@ -721,8 +710,7 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
                   ip.value = cur_prompt;
                   ip.multiline = true;
                   if (sel_lvl >= 0) {
-                    ip.placeholder = en ? L"Optional. Add instructions for this level; the global prompt still applies."
-                                        : L"可选。为这一层添加额外要求，所有层级的要求仍然生效";
+                    ip.placeholder = ctrl->tr(L"可选。为这一层添加额外要求，所有层级的要求仍然生效", L"Optional. Add instructions for this level; the global prompt still applies.");
                   }
                   ip.onChange = [mutateDraft, sel_lvl](std::wstring v) mutable {
                     if (v.size() > kPromptLimit) v.resize(kPromptLimit);
@@ -746,17 +734,16 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
           el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_hairline));
           el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
             el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-              emitCfgTxt(en ? L"Task writing guidance" : L"任务编写提示词", 14.f, 500, el::Tk::kColorTextPrimary,
+              emitCfgTxt(ctrl->tr(L"任务编写提示词", L"Task writing guidance"), 14.f, 500, el::Tk::kColorTextPrimary,
                          el::Mod().growWeight(1.f));
-              el::ui::ButtonProps rb{en ? L"Restore default" : L"恢复默认"};
+              el::ui::ButtonProps rb{ctrl->tr(L"恢复默认", L"Restore default")};
               rb.size = el::ControlSize::Sm;
               rb.onClick = [mutateDraft]() mutable {
                 mutateDraft([&](TimelineSettingsDraft& d) { d.task_prompt = utf::utf8ToWide(kDefaultTaskPrompt); });
               };
               el::ui::Button(rb);
             });
-            emitCfgTxt(en ? L"Controls task titles, descriptions and detailed progress through the task-writing tool description."
-                          : L"智能体写任务标题、说明和进展时会参考这段要求",
+            emitCfgTxt(ctrl->tr(L"智能体写任务标题、说明和进展时会参考这段要求", L"Controls task titles, descriptions and detailed progress through the task-writing tool description."),
                        11.5f, 400, el::Tk::kColorTextSecondary);
             el::ui::Key(tcHash("tl_cfg_tp"), [&]() {
               el::ui::InputProps ip;

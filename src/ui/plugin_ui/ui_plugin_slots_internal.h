@@ -32,8 +32,8 @@ namespace {
 
 constexpr uint64_t fnv1a64(std::string_view s) noexcept { return fnv1a64Str(s); }
 
-constexpr std::wstring_view trW(bool en, std::wstring_view zh, std::wstring_view en_s) noexcept {
-  return en ? en_s : zh;
+std::wstring_view trW(bool /*en*/, std::wstring_view zh, std::wstring_view en_s) {
+  return I18nCatalog::shared().translate(zh.data(), en_s.data());
 }
 
 bool isAsciiSpace(char c) noexcept { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }

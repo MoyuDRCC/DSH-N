@@ -373,10 +373,10 @@ void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl,
               },
               [&]() {
                 renderDshIcon(DshIcon::QueueChat, 14.f, pal.text_tertiary);
-                const std::wstring count_lbl =
-                    ctrl->isEnglish()
-                        ? (std::to_wstring(items.size()) + L" queued messages")
-                        : (std::to_wstring(items.size()) + L" 条排队消息");
+                std::wstring count_lbl(ctrl->tr(L"{n} 条排队消息", L"{n} queued messages"));
+                if (const size_t pos = count_lbl.find(L"{n}"); pos != std::wstring::npos) {
+                  count_lbl.replace(pos, 3, std::to_wstring(items.size()));
+                }
                 renderDockLabel(count_lbl, 13.f, el::Tk::kColorTextPrimary, 500,
                                 el::Tk::kFontBase, true, el::Mod().growWeight(1.f));
                 renderSpringChevron(!expanded, 14.f, pal.text_tertiary, false);

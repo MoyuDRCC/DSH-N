@@ -43,8 +43,8 @@ constexpr uint64_t fnv1a64(std::string_view s) noexcept {
   return h;
 }
 
-constexpr std::wstring_view trW(bool en, std::wstring_view zh, std::wstring_view en_s) noexcept {
-  return en ? en_s : zh;
+std::wstring_view trW(bool /*en*/, std::wstring_view zh, std::wstring_view en_s) {
+  return I18nCatalog::shared().translate(zh.data(), en_s.data());
 }
 
 void emitTxt(std::wstring_view text, el::TokenId font = el::Tk::kFontBase, el::TokenId col = el::Tk::kColorTextPrimary,
@@ -356,6 +356,16 @@ void applyNotifyToAllServices(plugin::ServiceRegistry& svcs, const std::function
 }
 
 }  // namespace
+
+std::string currentUiLanguageCode() {
+  const std::string raw = I18nCatalog::shared().activeLangCopy();
+  std::string out;
+  for (char c : raw) {
+    if (c == '-' || c == '_') break;
+    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  }
+  return out.empty() ? std::string("zh") : out;
+}
 
 UiPluginHost::UiPluginHost(std::shared_ptr<plugin::PluginManager> plugin_mgr, IUiHostBridge& bridge)
     : mgr_(std::move(plugin_mgr)), bridge_(bridge), alive_guard_(std::make_shared<AliveGuard>()),

@@ -70,7 +70,8 @@ ProjectedSessionView SessionViewProjector::finish() {
       }
       auto ait = call_raw_args_.find(cid);
       ptc_agg_.attachToRunCodeItem(
-          cid, ait != call_raw_args_.end() ? ait->second : std::string{}, opts_.english, raw_items_[idx]);
+          cid, ait != call_raw_args_.end() ? ait->second : std::string{}, opts_.english, raw_items_[idx],
+          opts_.tr);
     }
   }
   for (auto& item : raw_items_) {
@@ -94,7 +95,7 @@ ProjectedSessionView SessionViewProjector::finish() {
         // 离线会话中未闭合的 compaction/start 属于中断/崩溃残留，按未完成错误态落定而非伪造成功
         item.tool_done = true;
         item.is_error = true;
-        item.title = opts_.english ? L"Compaction incomplete" : L"压缩未完成";
+        item.title = trText(opts_.tr, opts_.english, L"压缩未完成", L"Compaction incomplete");
       } else if (item.kind == ChatDisplayItem::Kind::ModelRetry) {
         if (item.retry_state == ChatDisplayItem::RetryState::Scheduled) {
           item.retry_state = ChatDisplayItem::RetryState::Cancelled;
@@ -168,6 +169,7 @@ ProjectedSessionView SessionViewProjector::finish() {
   g_opts.step_collapse_timing = opts_.step_collapse_timing;
   g_opts.folded_replies = opts_.folded_replies;
   g_opts.english = opts_.english;
+  g_opts.tr = opts_.tr;
   out.items = ProcessGrouper::buildGroupedChatStream(std::move(raw_items_), turn_facts_, max_human_turn_, g_opts);
 
   // 跳过流末尾的继承历史分隔线后判定末轮操作栏常显，确保刚分叉的新会话末轮按钮保持可见

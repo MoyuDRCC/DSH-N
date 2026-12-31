@@ -80,17 +80,20 @@ int computeRemainingSeconds(int64_t deadline_steady_ms) noexcept {
 }
 
 // 按后端提供的语义选项 ID 映射简洁双语标签（不依赖解析中文文案子串）
-std::wstring localizeCuaSecondaryOptionLabel(const agent::QuestionOption& opt, bool en) {
-  if (opt.id == "allow_always") return en ? L"Always allow" : L"始终允许";
-  if (opt.id == "deny_always") return en ? L"Always deny" : L"始终拒绝";
+std::wstring localizeCuaSecondaryOptionLabel(const agent::QuestionOption& opt, bool en, const TrFn& tr) {
+  if (opt.id == "allow_always") return trText(tr, en, L"始终允许", L"Always allow");
+  if (opt.id == "deny_always") return trText(tr, en, L"始终拒绝", L"Always deny");
   return utf::utf8ToWide(opt.label);
 }
 
-std::wstring localizeCuaApprovalQuestion(const agent::UserQuestionItem& q, bool is_sys_input, bool en) {
+std::wstring localizeCuaApprovalQuestion(const agent::UserQuestionItem& q,
+                                         bool is_sys_input,
+                                         bool en,
+                                         const TrFn& tr) {
   if (is_sys_input) {
-    return en
-               ? L"The agent requested system mouse/keyboard input control.\nOnce allowed, the agent can perform physical clicks, typing, and shortcuts on your desktop until stopped or revoked."
-               : L"智能体请求使用系统级鼠标与键盘输入。\n允许后智能体可在当前会话内对目标桌面应用执行物理点击、键入与快捷键操作，点击停止可随时中止。";
+    return trText(tr, en,
+                  L"智能体请求使用系统级鼠标与键盘输入。\n允许后智能体可在当前会话内对目标桌面应用执行物理点击、键入与快捷键操作，点击停止可随时中止。",
+                  L"The agent requested system mouse/keyboard input control.\nOnce allowed, the agent can perform physical clicks, typing, and shortcuts on your desktop until stopped or revoked.");
   }
   if (!q.detail.empty() && q.detail.front() == '{') {
     const auto meta = nlohmann::json::parse(q.detail, nullptr, false);
@@ -100,15 +103,16 @@ std::wstring localizeCuaApprovalQuestion(const agent::UserQuestionItem& q, bool 
       const std::string exe_path =
           (meta.contains("exe_path") && meta["exe_path"].is_string()) ? meta["exe_path"].get<std::string>() : "";
       if (!app_name.empty()) {
-        if (en) {
-          std::wstring out = L"Allow the agent to control \"" + utf::utf8ToWide(app_name) + L"\"?";
-          if (!exe_path.empty()) out += L"\nPath: " + utf::utf8ToWide(exe_path);
-          out += L"\n(Allows reading the app's UI tree and screenshots; system mouse/keyboard input requires separate approval.)";
-          return out;
+        std::wstring out = trTextSub(tr, en, L"允许智能体控制应用「{app}」？",
+                                     L"Allow the agent to control \"{app}\"?",
+                                     L"{app}", utf::utf8ToWide(app_name));
+        if (!exe_path.empty()) {
+          out += trTextSub(tr, en, L"\n路径：{path}", L"\nPath: {path}",
+                           L"{path}", utf::utf8ToWide(exe_path));
         }
-        std::wstring out = L"允许智能体控制应用「" + utf::utf8ToWide(app_name) + L"」？";
-        if (!exe_path.empty()) out += L"\n路径：" + utf::utf8ToWide(exe_path);
-        out += L"\n（授权后智能体可读取该应用界面结构与截屏；系统鼠键输入需在插件页额外开启。）";
+        out += trText(tr, en,
+                      L"\n（授权后智能体可读取该应用界面结构与截屏；系统鼠键输入需在插件页额外开启。）",
+                      L"\n(Allows reading the app's UI tree and screenshots; system mouse/keyboard input requires separate approval.)");
         return out;
       }
     }
@@ -186,6 +190,7 @@ void renderCuaFirstUseSeat(const std::shared_ptr<AppController>& ctrl,
   if (!pq.has_value() || !pq->isCuaFirstUse()) return;
 
   const bool en = ctrl->isEnglish();
+  const TrFn tr = [&ctrl](const wchar_t* zh, const wchar_t* en_s) { return std::wstring(ctrl->tr(zh, en_s)); };
   const bool dark = ctrl->isDarkTheme();
   const uint64_t req_seq = pq->req_seq;
   const uint64_t key_id = 0x43554131ULL ^ req_seq;
@@ -199,8 +204,8 @@ void renderCuaFirstUseSeat(const std::shared_ptr<AppController>& ctrl,
     const std::wstring ack_label = [&]() -> std::wstring {
       if (!countdown_active) return std::wstring(ctrl->tr(L"知道了", L"Got it"));
       const int sec = computeRemainingSeconds(pq->deadline_steady_ms);
-      return en ? (L"Got it (" + std::to_wstring(sec) + L"s)")
-                : (L"知道了 (" + std::to_wstring(sec) + L"s)");
+      return trTextSub(tr, en, L"知道了 ({seconds}s)", L"Got it ({seconds}s)",
+                       L"{seconds}", std::to_wstring(sec));
     }();
 
     auto acknowledge = [ctrl]() {
@@ -304,6 +309,7 @@ void renderCuaApprovalSeat(const std::shared_ptr<AppController>& ctrl,
 
   const auto& q = pq->questions[0];
   const bool en = ctrl->isEnglish();
+  const TrFn tr = [&ctrl](const wchar_t* zh, const wchar_t* en_s) { return std::wstring(ctrl->tr(zh, en_s)); };
   const bool dark = ctrl->isDarkTheme();
   const bool is_sys_input = (q.intent_kind == "cua-system-input");
   const uint64_t req_seq = pq->req_seq;
@@ -327,8 +333,8 @@ void renderCuaApprovalSeat(const std::shared_ptr<AppController>& ctrl,
     const std::wstring reject_label = [&]() -> std::wstring {
       if (!countdown_active) return std::wstring(ctrl->tr(L"拒绝", L"Reject"));
       const int sec = computeRemainingSeconds(pq->deadline_steady_ms);
-      return en ? (L"Reject (" + std::to_wstring(sec) + L"s)")
-                : (L"拒绝 (" + std::to_wstring(sec) + L"s)");
+      return trTextSub(tr, en, L"拒绝 ({seconds}s)", L"Reject ({seconds}s)",
+                       L"{seconds}", std::to_wstring(sec));
     }();
 
     auto answerOption = [ctrl](const std::string& label) {
@@ -397,7 +403,7 @@ void renderCuaApprovalSeat(const std::shared_ptr<AppController>& ctrl,
 
           el::ui::Column(el::Mod().fillMaxWidth().padding(16.f, 14.f).gapSize(12.f), [&]() {
             el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().fillMaxWidth().maxSize(9999.f, body_max_h), [&]() {
-              emitSeatText(localizeCuaApprovalQuestion(q, is_sys_input, en),
+              emitSeatText(localizeCuaApprovalQuestion(q, is_sys_input, en, tr),
                            13.5f, el::Tk::kColorTextPrimary, 400, 20.f, false, el::Mod().fillMaxWidth());
             });
 
@@ -409,7 +415,7 @@ void renderCuaApprovalSeat(const std::shared_ptr<AppController>& ctrl,
               }
               auto emitSubBtn = [&](const agent::QuestionOption& opt) {
                 el::ui::ButtonProps sub_btn;
-                sub_btn.label = localizeCuaSecondaryOptionLabel(opt, en);
+                sub_btn.label = localizeCuaSecondaryOptionLabel(opt, en, tr);
                 sub_btn.size = el::ControlSize::Sm;
                 sub_btn.onClick = [answerOption, raw_lbl = opt.label]() { answerOption(raw_lbl); };
                 el::ui::Button(sub_btn);

@@ -204,25 +204,22 @@ void renderVoiceInputConfigCard(const std::shared_ptr<AppController>& ctrl,
                           std::to_wstring(snap.device_index)});
     }
 
-    static const std::vector<el::ui::SelectOption> kProvZh = {
-        {L"DeepSeek 云端识别（推荐）", L"deepseek-asr"},
-        {L"自定义本地端点（OpenAI 兼容）", L"custom-http"},
+    const std::vector<el::ui::SelectOption> prov_opts = {
+        {std::wstring(ctrl->tr(L"DeepSeek 云端识别（推荐）", L"DeepSeek cloud recognition (recommended)")), L"deepseek-asr"},
+        {std::wstring(ctrl->tr(L"自定义本地端点（OpenAI 兼容）", L"Custom local endpoint (OpenAI-compatible)")), L"custom-http"},
     };
-    static const std::vector<el::ui::SelectOption> kProvEn = {
-        {L"DeepSeek cloud recognition (recommended)", L"deepseek-asr"},
-        {L"Custom local endpoint (OpenAI-compatible)", L"custom-http"},
-    };
-    static const std::vector<el::ui::SelectOption> kLangZh = {
-        {L"自动识别", L"auto"}, {L"中文（普通话）", L"zh"}, {L"英语", L"en"},
-        {L"粤语", L"yue"}, {L"日语", L"ja"}, {L"西班牙语", L"es"},
-        {L"法语", L"fr"}, {L"德语", L"de"}, {L"俄语", L"ru"},
-        {L"葡萄牙语", L"pt"}, {L"韩语", L"ko"},
-    };
-    static const std::vector<el::ui::SelectOption> kLangEn = {
-        {L"Detect automatically", L"auto"}, {L"Chinese (Mandarin)", L"zh"}, {L"English", L"en"},
-        {L"Cantonese", L"yue"}, {L"Japanese", L"ja"}, {L"Spanish", L"es"},
-        {L"French", L"fr"}, {L"German", L"de"}, {L"Russian", L"ru"},
-        {L"Portuguese", L"pt"}, {L"Korean", L"ko"},
+    const std::vector<el::ui::SelectOption> lang_opts = {
+        {std::wstring(ctrl->tr(L"自动识别", L"Detect automatically")), L"auto"},
+        {std::wstring(ctrl->tr(L"中文（普通话）", L"Chinese (Mandarin)")), L"zh"},
+        {std::wstring(ctrl->tr(L"英语", L"English")), L"en"},
+        {std::wstring(ctrl->tr(L"粤语", L"Cantonese")), L"yue"},
+        {std::wstring(ctrl->tr(L"日语", L"Japanese")), L"ja"},
+        {std::wstring(ctrl->tr(L"西班牙语", L"Spanish")), L"es"},
+        {std::wstring(ctrl->tr(L"法语", L"French")), L"fr"},
+        {std::wstring(ctrl->tr(L"德语", L"German")), L"de"},
+        {std::wstring(ctrl->tr(L"俄语", L"Russian")), L"ru"},
+        {std::wstring(ctrl->tr(L"葡萄牙语", L"Portuguese")), L"pt"},
+        {std::wstring(ctrl->tr(L"韩语", L"Korean")), L"ko"},
     };
 
     // 云端凭据就绪态：服务运行时直接查询实时状态，未启用时回退查宿主账号与 API Key
@@ -330,7 +327,7 @@ void renderVoiceInputConfigCard(const std::shared_ptr<AppController>& ctrl,
       // 2) 识别引擎选择（DeepSeek 云端 / 自定义 OpenAI 兼容本地端点）
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(10.f), [&]() {
         fx.select(prov_key, ctrl->tr(L"识别服务", L"Recognition service"),
-                  en ? kProvEn : kProvZh, snap.provider,
+                  prov_opts, snap.provider,
                   snap.provider == "deepseek-asr"
                       ? ctrl->tr(L"录音将发送至 DeepSeek 云端语音识别服务，免下载本地模型。",
                                  L"Recordings are transcribed by DeepSeek cloud ASR with no local model download.")
@@ -422,7 +419,7 @@ void renderVoiceInputConfigCard(const std::shared_ptr<AppController>& ctrl,
 
       // 3) 识别语言下拉（auto + 11 语种）
       fx.select("language", ctrl->tr(L"识别语言", L"Recognition language"),
-                en ? kLangEn : kLangZh, snap.language,
+                lang_opts, snap.language,
                 snap.provider == "deepseek-asr"
                     ? ctrl->tr(L"选择自动识别或指定语种提示；云端识别可自动判断说话语种。",
                                L"Detect automatically or provide a spoken language hint; cloud ASR detects languages automatically.")
