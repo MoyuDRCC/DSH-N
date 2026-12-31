@@ -683,7 +683,7 @@
 1	~/.local/bin/dsh 已被其他文件占用，请手动移除后再安装	~/.local/bin/dsh is occupied by another file; remove it first	src/ui/views/settings/settings_general_controls.cpp:714
 1	」占用	”	src/ui/views/settings/settings_shortcuts_modal.cpp:472
 1	• .dshn 安装包（推荐）：由 dsh_cli --plugins pack 打包的零依赖 ZIP 安装包，支持原生可执行程序（runtime.type="native"）、WebView 主页面/侧栏、MCP 工具、技能与命令，安装或升级时自动保留配置与数据。\\n• 本地扩展包目录：包含 plugin.json 的目录，安装后复制至 $DSH_HOME/plugins/<id>。\\n• 官方按需或隐藏插件：可直接输入插件 ID 或包名，例如 subagent-claude-code、subagent-codex、@deepseek-ai/dsh-experimental-ralph-bundle。	• .dshn package (recommended): self-contained ZIP archive built with dsh_cli --plugins pack, supporting native binaries (runtime.type="native"), WebView pages/dock tabs, MCP tools, skills, and commands.\\n• Local bundle folder: directory containing plugin.json, copied to $DSH_HOME/plugins/<id>.\\n• Official plugins: enter an ID or package name such as subagent-claude-code, subagent-codex, or @deepseek-ai/dsh-experimental-ralph-bundle.	src/ui/views/plugins/plugin_install_modals.cpp:387
-1	请先在插件中心启用「自动」插件	Enable the Auto plugin in Plugins before selecting 'auto'	ui/state/app_controller_commands
+1	请先在插件中心启用「自动权限模式」插件	Enable the Auto permission mode plugin in Plugins before selecting 'auto'	ui/state/app_controller_commands
 1	确认切换	Confirm	ui/views/chat/composer_dock_command_popup
 1	编写代码、撰写文档或分析数据请选择「智能体模式」。提问和联网搜索可用「聊天模式」。	Choose Agent Mode to write code, draft documents, or analyze data. Use Chat mode for questions and web searches.	ui/views/chat/composer_preset_notice
 1	开启后，显示轨迹、本轮代码差异，可选择完整的会话模式切换	Shows trajectory, code diffs, and all session modes	ui/views/settings/settings_general_view
@@ -774,3 +774,9 @@
 1	模型服务拒绝了请求（HTTP {status}）	The model service rejected the request (HTTP {status})	ui/theme/failure_copy
 1	请检查 API 地址和模型	Check the base URL and model	ui/theme/failure_copy
 1	自动模式不可用，因此此调用未执行。	Auto mode is not available, so this call was not executed.	ui/views/chat/auto_review_copy
+1	我的	My plugins	ui/views/plugins/plugins_header_bar
+1	概述	Overview	ui/views/plugins/plugins_detail_view
+1	版本信息	Version information	ui/views/plugins/plugins_detail_view
+1	包名	Package name	ui/views/plugins/plugins_detail_view
+1	查看插件注册的 React 组件页面	View React component pages registered by plugins	ui/views/plugins/plugins_header_bar
+1	已达到最大轮次，无法恢复	Maximum rounds reached; cannot resume	ui/views/chat/composer_dock_view
