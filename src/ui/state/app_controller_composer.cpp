@@ -791,12 +791,14 @@ void AppController::setSessionPanelPinned(bool p) {
   if (session_panel_pinned_ == p) return;
   session_panel_pinned_ = p;
   persistUiPrefsJsonAsync();
+  if (p) { refreshEnvironmentResourcesCheck(); onWindowActivatedForForgeRefresh(); }
   notifyUiChanged();
 }
 
 void AppController::setSessionPanelOverlayOpen(bool o) {
   if (session_panel_overlay_open_ == o) return;
   session_panel_overlay_open_ = o;
+  if (o) { refreshEnvironmentResourcesCheck(); onWindowActivatedForForgeRefresh(); }
   notifyUiChanged();
 }
 
@@ -807,6 +809,10 @@ void AppController::toggleSessionPanel(bool can_dock) {
     persistUiPrefsJsonAsync();
   } else {
     session_panel_overlay_open_ = !session_panel_overlay_open_;
+  }
+  if (session_panel_pinned_ || session_panel_overlay_open_) {
+    refreshEnvironmentResourcesCheck();
+    onWindowActivatedForForgeRefresh();
   }
   notifyUiChanged();
 }

@@ -58,6 +58,14 @@ void AppController::openDockTab(std::wstring_view kind, std::wstring_view title)
   openPluginDockTab(kind, title);
 }
 
+void AppController::openForgeChangeRequestReview(const std::string& url, const std::wstring& title) {
+  if (url.empty()) {
+    openDockTab(L"forge", title);
+    return;
+  }
+  openForgeReviewTab(url, title);
+}
+
 bool AppController::isDockTabVisible(std::wstring_view kind) const {
   if (!isDockVisibleOnCurrentPage()) return false;
   auto dm = dock_state_.dockModel();

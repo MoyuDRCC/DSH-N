@@ -211,6 +211,140 @@ std::vector<SubagentSpawnRecord> buildSubagentCatalog(
 
 }  // namespace
 
+namespace {
+std::string joinEnvironmentDirKey(const std::vector<std::string>& paths) {
+  std::string key;
+  for (const auto& path : paths) {
+    key += path;
+    key.push_back('\n');
+  }
+  return key;
+}
+}  // namespace
+
+std::vector<std::string> AppController::collectActiveEnvironmentDirPaths() {
+  std::vector<std::string> resource_paths;
+  if (workspace_registry_) {
+    std::string environment_id;
+    if (auto owned = workspace_registry_->resolveBySession(active_session_id_)) {
+      environment_id = owned->default_environment_id;
+    }
+    if (environment_id.empty()) {
+      const auto snapshot = workspace_registry_->snapshot();
+      const std::string active_path = utf::wideToUtf8(active_workspace_w_);
+      for (const auto& [id, workspace] : snapshot->workspaces) {
+        auto eit = snapshot->environments.find(workspace.default_environment_id);
+        if (eit == snapshot->environments.end() || eit->second.resources.empty() ||
+            eit->second.resources.front().path != active_path) continue;
+        environment_id = workspace.default_environment_id;
+        break;
+      }
+    }
+    if (!environment_id.empty()) {
+      const auto snapshot = workspace_registry_->snapshot();
+      if (auto eit = snapshot->environments.find(environment_id); eit != snapshot->environments.end()) {
+        for (const auto& resource : eit->second.resources) {
+          if (resource.kind == "dir" && !resource.path.empty()) resource_paths.push_back(resource.path);
+        }
+      }
+    }
+  }
+  // 上游取会话创建目录；会话列表尚未载入时回退当前执行目录与工作区路径。
+  std::string main_dir;
+  for (const auto& row : sessions_) {
+    if (row.id == active_session_id_ && !row.cwd.empty()) { main_dir = row.cwd; break; }
+  }
+  if (main_dir.empty()) main_dir = active_environment_cwd_;
+  if (!main_dir.empty() && main_dir.front() == '/' && !main_dir.starts_with("ssh://")) {
+    // SSH 执行环境把 cwd 归一化为远端 POSIX 路径；补回 ssh://host 前缀，避免被当成本地路径检查或与资源重复。
+    std::string ssh_host;
+    for (const auto& res : resource_paths) {
+      if (!res.starts_with("ssh://")) continue;
+      const size_t slash = res.find('/', 6);
+      ssh_host = res.substr(0, slash);
+      break;
+    }
+    if (!ssh_host.empty()) main_dir = ssh_host + main_dir;
+    else main_dir.clear();
+  }
+  if (main_dir.empty() && !active_workspace_w_.empty()) main_dir = utf::wideToUtf8(active_workspace_w_);
+  std::vector<std::string> dirs;
+  if (!main_dir.empty()) dirs.push_back(main_dir);
+  for (const auto& res : resource_paths) {
+    if (std::find(dirs.begin(), dirs.end(), res) != dirs.end()) continue;
+    dirs.push_back(res);
+  }
+  return dirs;
+}
+
+void AppController::startEnvironmentResourcesCheck(const std::vector<std::string>& paths, const std::string& key) {
+  if (paths.empty() || !workspace_registry_ || environment_resources_check_in_flight_) return;
+  if (key != environment_resources_key_) {
+    environment_resources_key_ = key;
+    environment_resources_available_.assign(paths.size(), true);
+  }
+  environment_resources_check_in_flight_ = true;
+  const uint64_t generation = ++environment_resources_check_gen_;
+  std::vector<agent::DirectoryResource> checks;
+  checks.reserve(paths.size());
+  for (const auto& path : paths) checks.push_back(agent::DirectoryResource{"dir", path});
+  auto weak = weak_from_this();
+  auto alive = ui_alive_;
+  auto registry = workspace_registry_;
+  std::thread([weak, alive, registry, checks = std::move(checks), key, generation]() mutable {
+    std::vector<bool> available(checks.size(), true);
+    if (registry) {
+      auto checked = registry->checkResources(checks);
+      if (checked) {
+        for (size_t i = 0; i < checked.value().items.size() && i < available.size(); ++i) {
+          available[i] = checked.value().items[i].available;
+        }
+      }
+    }
+    if (!alive || !alive->load(std::memory_order_acquire)) return;
+    auto self = weak.lock();
+    if (!self) return;
+    self->postUi([weak, alive, key, generation, available = std::move(available)]() mutable {
+      if (!alive || !alive->load(std::memory_order_acquire)) return;
+      auto self = weak.lock();
+      if (!self) return;
+      if (self->environment_resources_check_gen_ != generation) return;
+      self->environment_resources_check_in_flight_ = false;
+      if (self->environment_resources_key_ == key) self->environment_resources_available_ = std::move(available);
+      self->notifyUiChanged();
+    }, el::PostScope::Recompose);
+  }).detach();
+}
+
+bool AppController::forgeCardsUnfolded(const std::string& session_id) const {
+  return forge_cards_unfolded_.contains(session_id);
+}
+
+void AppController::setForgeCardsUnfolded(const std::string& session_id, bool unfolded) {
+  if (unfolded) forge_cards_unfolded_.insert(session_id);
+  else forge_cards_unfolded_.erase(session_id);
+  notifyUiChanged();
+}
+
+bool AppController::forgeCardExpanded(const std::string& session_id, const std::string& key, bool default_value) const {
+  auto sit = forge_card_expanded_by_session_.find(session_id);
+  if (sit == forge_card_expanded_by_session_.end()) return default_value;
+  auto it = sit->second.find(key);
+  return it == sit->second.end() ? default_value : it->second;
+}
+
+void AppController::setForgeCardExpanded(const std::string& session_id, const std::string& key, bool expanded) {
+  forge_card_expanded_by_session_[session_id][key] = expanded;
+  notifyUiChanged();
+}
+
+void AppController::refreshEnvironmentResourcesCheck() {
+  if (!workspace_registry_) return;
+  const auto paths = collectActiveEnvironmentDirPaths();
+  if (paths.empty()) return;
+  startEnvironmentResourcesCheck(paths, joinEnvironmentDirKey(paths));
+}
+
 SessionPanelSnapshot AppController::buildActiveSessionPanelSnapshot() {
   SessionActivityInputs in;
   in.english = isEnglish();
@@ -225,6 +359,25 @@ SessionPanelSnapshot AppController::buildActiveSessionPanelSnapshot() {
   }
   in.environment_id = active_environment_id_;
   in.environment_cwd = active_environment_cwd_;
+  // 环境分栏目录：主目录（会话 cwd）在前，随后是工作区保存环境的其它目录；渲染只读后台检查缓存。
+  std::vector<SessionEnvironmentFolder> environment_dirs;
+  {
+    const auto dir_paths = collectActiveEnvironmentDirPaths();
+    const std::string dir_key = joinEnvironmentDirKey(dir_paths);
+    std::vector<bool> availability(dir_paths.size(), true);
+    if (!dir_paths.empty()) {
+      if (environment_resources_key_ == dir_key && environment_resources_available_.size() == dir_paths.size()) {
+        availability = environment_resources_available_;
+      } else if (!environment_resources_check_in_flight_) {
+        startEnvironmentResourcesCheck(dir_paths, dir_key);
+      }
+    }
+    environment_dirs.reserve(dir_paths.size());
+    for (size_t i = 0; i < dir_paths.size(); ++i) {
+      environment_dirs.push_back(SessionEnvironmentFolder{dir_paths[i], availability[i], i == 0});
+    }
+  }
+  in.environment_dirs = &environment_dirs;
   // 完整子代理目录：按响应式记录指纹在后台重建，UI 只读缓存，不在渲染路径同步扫盘。
   std::vector<SubagentSpawnRecord> store_subagents =
       subagent_catalog_store_.descendants(active_session_id_);
@@ -385,35 +538,144 @@ SessionPanelSnapshot AppController::buildActiveSessionPanelSnapshot() {
   in.jobs = &session_jobs;
 
   std::vector<plugin::ForgePrSummaryItem> forge_requests;
+  std::vector<SessionChangeRequestCard> forge_cards;
+  SessionForgeSignIn forge_signin_state;
+  bool has_forge_signin = false;
   if (plugin_mgr_ && !in.workspace_utf8.empty()) {
     if (auto forge = plugin_mgr_->services().get<plugin::ForgeService>()) {
+      // 仅在面板可见且会话/工作区发生切换时触发一次刷新；渲染路径不再周期性发起网络请求。
+      bool context_changed = false;
+      if (isSessionPanelPinned() || isSessionPanelOverlayOpen()) {
+        const std::string context_key = active_session_id_ + "|" + in.workspace_utf8;
+        if (session_panel_forge_context_ != context_key) {
+          session_panel_forge_context_ = context_key;
+          context_changed = true;
+          onWindowActivatedForForgeRefresh();
+        }
+      } else {
+        session_panel_forge_context_.clear();
+      }
       const auto fv = forge->snapshotForWorkspace(in.workspace_utf8);
+      // 切会话/工作区时若快照仍为空且焦点节流跳过了刷新，直接为当前工作区发起一次拉取。
+      if (context_changed && fv.readiness == plugin::ForgePrView::Readiness::Idle) {
+        forge->requestRefresh(active_session_id_, in.workspace_utf8);
+      }
       in.forge_branch = fv.head_branch;
       if (fv.readiness == plugin::ForgePrView::Readiness::Ready && fv.number > 0) {
         in.forge_pr_number = fv.number;
         in.forge_pr_title = fv.title;
         in.forge_checks_rollup = fv.checks_rollup;
       }
+      auto fill_card_from_view = [](SessionChangeRequestCard& card, const plugin::ForgePrView& view) {
+        card.url = view.url;
+        card.title = view.title;
+        card.host = view.host;
+        card.forge_kind = view.forge_kind;
+        card.head_branch = view.head_branch;
+        card.base_branch = view.base_branch;
+        card.state = view.state.empty() ? "OPEN" : view.state;
+        card.merge_state = view.merge_state;
+        card.review_decision = view.review_decision;
+        card.head_sha = view.head_sha;
+        card.checks_rollup = view.checks_rollup;
+        card.number = view.number;
+        card.additions = view.additions;
+        card.deletions = view.deletions;
+        card.draft = view.draft;
+        card.has_snapshot = true;
+        card.loading = false;
+        card.auto_merge_enabled = view.auto_merge_enabled;
+        card.action_busy = view.action_busy;
+        card.last_action_error = view.last_action_error;
+        card.checks = view.checks;
+        std::unordered_set<std::string> threads;
+        for (const auto& comment : view.comments) {
+          if (comment.resolved) continue;
+          threads.insert(comment.thread_id.empty() ? comment.id : comment.thread_id);
+        }
+        card.unresolved_threads = static_cast<int>(threads.size());
+      };
       // 只把真实 Forge 快照的 OPEN PR/MR 与当前 PR 合成一个去重列表；GitHub 的 open_prs 含历史状态，过滤交给 hub。
       std::unordered_set<std::string> seen_urls;
       auto request_key = [](const plugin::ForgePrSummaryItem& item) {
         if (!item.url.empty()) return item.url;
         return item.host + "/" + item.repo_slug + "#" + std::to_string(item.number);
       };
-      if (fv.readiness == plugin::ForgePrView::Readiness::Ready && fv.number > 0 && !fv.url.empty()) {
+      const bool current_ready = (fv.readiness == plugin::ForgePrView::Readiness::Ready ||
+                                 fv.readiness == plugin::ForgePrView::Readiness::Loading) &&
+                                fv.number > 0 && !fv.url.empty();
+      if (current_ready) {
         plugin::ForgePrSummaryItem cur;
         cur.number = fv.number; cur.host = fv.host; cur.repo_slug = fv.repo_slug;
         cur.title = fv.title; cur.head_branch = fv.head_branch; cur.state = fv.state;
         cur.url = fv.url; cur.draft = fv.draft;
         seen_urls.insert(request_key(cur));
         forge_requests.push_back(std::move(cur));
+        SessionChangeRequestCard card;
+        card.key = in.workspace_utf8;
+        fill_card_from_view(card, fv);
+        forge_cards.push_back(std::move(card));
+      }
+      // URL 快照一次只派发一个，避免多个沙箱 gh 进程并发争用 ACL；当前工作区快照失败时仍可独立拉取 URL 卡片。
+      bool url_in_flight = false;
+      for (const auto& pr : fv.open_prs) {
+        if (pr.state != "OPEN" || pr.url.empty() || pr.url == fv.url) continue;
+        const auto probe = forge->snapshotForWorkspace("url:" + pr.url);
+        if (probe.readiness == plugin::ForgePrView::Readiness::Loading) { url_in_flight = true; break; }
       }
       for (const auto& item : fv.open_prs) {
         if (item.state != "OPEN") continue;
         if (!seen_urls.insert(request_key(item)).second) continue;
         forge_requests.push_back(item);
+        SessionChangeRequestCard card;
+        const std::string url_key = !item.url.empty() ? ("url:" + item.url) : request_key(item);
+        card.key = url_key;
+        card.url = item.url;
+        card.title = item.title;
+        card.host = item.host;
+        card.forge_kind = item.host.find("gitlab") != std::string::npos ? "gitlab" : "github";
+        card.head_branch = item.head_branch;
+        card.state = item.state;
+        card.number = item.number;
+        card.draft = item.draft;
+        auto url_view = forge->snapshotForWorkspace(url_key);
+        // 折叠时只加载可见的前三张卡片；展开后再按需拉取其余 PR/MR 的完整快照。
+        const bool cards_unfolded = forge_cards_unfolded_.contains(active_session_id_);
+        const bool may_inspect = cards_unfolded || forge_cards.size() < 3;
+        if (!item.url.empty() && may_inspect && !url_in_flight) {
+          const std::string request_id = active_session_id_ + "|" + item.url;
+          // Idle 表示请求尚未真正入队/完成（例如上一次被忽略）；此时重发，接受后快照立即进入 Loading。
+          const bool never_requested = forge_requested_urls_.insert(request_id).second;
+          const bool idle_lost = url_view.readiness == plugin::ForgePrView::Readiness::Idle;
+          if (url_view.readiness != plugin::ForgePrView::Readiness::Ready &&
+              url_view.readiness != plugin::ForgePrView::Readiness::Loading && (never_requested || idle_lost)) {
+            forge->requestInspectUrl(active_session_id_, item.url);
+            url_view = forge->snapshotForWorkspace(url_key);
+            url_in_flight = true;
+          }
+        }
+        if (url_view.readiness == plugin::ForgePrView::Readiness::Ready && url_view.number > 0) {
+          fill_card_from_view(card, url_view);
+        } else {
+          card.loading = url_view.readiness == plugin::ForgePrView::Readiness::Idle ||
+                         url_view.readiness == plugin::ForgePrView::Readiness::Loading;
+          if (!card.loading) card.load_error = url_view.status_message;
+        }
+        forge_cards.push_back(std::move(card));
+      }
+      if (fv.readiness == plugin::ForgePrView::Readiness::Unauthenticated ||
+          fv.readiness == plugin::ForgePrView::Readiness::CliUnavailable) {
+        has_forge_signin = true;
+        const bool gitlab = fv.forge_kind == "gitlab";
+        forge_signin_state.host = !fv.host.empty() ? fv.host : (gitlab ? "gitlab.com" : "github.com");
+        forge_signin_state.forge = fv.forge_kind.empty() ? (gitlab ? "gitlab" : "github") : fv.forge_kind;
+        forge_signin_state.command = fv.sign_in_command;
+        forge_signin_state.message = fv.status_message;
+        forge_signin_state.tool_missing = fv.readiness == plugin::ForgePrView::Readiness::CliUnavailable;
       }
       in.forge_change_requests = &forge_requests;
+      in.change_requests = &forge_cards;
+      if (has_forge_signin) in.forge_signin = &forge_signin_state;
     }
   }
   std::vector<plugin::CuaSessionAppRow> cua_apps;

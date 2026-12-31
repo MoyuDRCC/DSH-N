@@ -17,6 +17,11 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                const SessionPanelSnapshot& snap,
                                float panel_w,
                                float max_h);
+// 变更请求分栏：登录状态行、PR/MR 卡片流、>3 折叠。
+void renderSessionPanelChangeRequests(const std::shared_ptr<AppController>& ctrl,
+                                      const DshPalette& pal,
+                                      const SessionPanelSection& sec,
+                                      float panel_w);
 }  // namespace detail
 
 // 判断当前主聊天区是否满足会话面板停靠条件（需满足 center_w - content_w - 32 >= 348）

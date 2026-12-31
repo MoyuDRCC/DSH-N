@@ -10,6 +10,7 @@
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
+#include <tuple>
 
 namespace dsh::ui {
 
@@ -130,10 +131,16 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
       row.clickable = false;
       sec.rows.push_back(std::move(row));
     }
-    const std::string& effective_dir = !in.environment_cwd.empty() ? in.environment_cwd : in.workspace_utf8;
-    if (!effective_dir.empty()) {
-      // 先按 home 缩写，再从缩写后的路径切名称/父目录；原始绝对路径只留给菜单动作。
-      const std::wstring shown = abbreviateHomePathWide(effective_dir);
+    // 主目录取会话当前工作目录；其余目录来自工作区保存的环境资源，保持原顺序。
+    const std::string effective_dir = !in.environment_cwd.empty() ? in.environment_cwd : in.workspace_utf8;
+    std::vector<SessionEnvironmentFolder> fallback_dirs;
+    const std::vector<SessionEnvironmentFolder>* folders = in.environment_dirs;
+    if ((folders == nullptr || folders->empty()) && !effective_dir.empty()) {
+      fallback_dirs.push_back(SessionEnvironmentFolder{effective_dir, true, true});
+      folders = &fallback_dirs;
+    }
+    auto shown_folder = [](const std::string& path) {
+      const std::wstring shown = abbreviateHomePathWide(path);
       std::wstring trimmed = shown;
       while (!trimmed.empty() && (trimmed.back() == L'\\' || trimmed.back() == L'/')) trimmed.pop_back();
       std::wstring leaf = shown;
@@ -147,27 +154,56 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
           leaf = trimmed.substr(slash + 1);
         }
       }
-      SessionPanelRow row;
-      row.id = "project";
-      row.target_id = effective_dir;
-      row.title = leaf;
-      row.detail = parent;
-      row.extra_detail = shown;  // 悬停卡使用缩写路径
-      row.status = SessionActivityStatus::Inactive;
-      row.clickable = false;  // 项目行是目录上下文菜单入口，不是 Goto 行
-      sec.rows.push_back(std::move(row));
+      return std::tuple<std::wstring, std::wstring, std::wstring>{leaf, parent, shown};
+    };
+    if (folders != nullptr && !folders->empty()) {
+      const size_t extra_count = folders->size() - 1;
+      int extra_unavailable = 0;
+      for (size_t i = 1; i < folders->size(); ++i) {
+        if (!(*folders)[i].available) ++extra_unavailable;
+      }
+      for (size_t i = 0; i < folders->size(); ++i) {
+        const auto& folder = (*folders)[i];
+        if (folder.path.empty()) continue;
+        auto [leaf, parent, shown] = shown_folder(folder.path);
+        SessionPanelRow row;
+        const bool is_main = (i == 0);
+        row.id = is_main ? "project" : ("project-dir-" + std::to_string(i));
+        row.target_id = folder.path;
+        row.title = leaf;
+        // 有额外目录时主目录行用 +N 徽标替代父目录，点击展开子行。
+        row.detail = (is_main && extra_count > 0) ? std::wstring{} : parent;
+        row.extra_detail = shown;
+        row.status = SessionActivityStatus::Inactive;
+        row.clickable = false;  // 目录行是目录上下文菜单入口，不是 Goto 行
+        row.environment_folder = true;
+        row.environment_main = is_main;
+        row.environment_unavailable = !folder.available;
+        if (is_main) {
+          row.environment_extra_count = static_cast<int>(extra_count);
+          row.environment_extra_unavailable = extra_unavailable;
+        }
+        sec.rows.push_back(std::move(row));
+      }
     }
     if (!sec.rows.empty()) out.sections.push_back(std::move(sec));
   }
 
   // 2) 变更请求（保留 PR 摘要行，使用官方 id 且不混入活动行）
   const bool has_forge_list = in.forge_change_requests && !in.forge_change_requests->empty();
-  if (has_forge_list || in.forge_pr_number > 0) {
+  const bool has_cards = in.change_requests && !in.change_requests->empty();
+  const bool has_signin = in.forge_signin != nullptr && !in.forge_signin->host.empty();
+  if (has_forge_list || in.forge_pr_number > 0 || has_cards || has_signin) {
     SessionPanelSection sec;
     sec.id = "change-requests";
     sec.order = 100;
     sec.label = trLabel(in, L"变更请求", L"Change requests");
     sec.activity = false;
+    if (has_cards) sec.change_requests = *in.change_requests;
+    if (has_signin) {
+      sec.has_forge_signin = true;
+      sec.forge_signin = *in.forge_signin;
+    }
     if (has_forge_list) {
       for (const auto& fr : *in.forge_change_requests) {
         if (fr.state != "OPEN") continue;  // GitHub open_prs 也含 MERGED/CLOSED，只展示真正开放项
@@ -194,7 +230,7 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
       row.clickable = true;
       sec.rows.push_back(std::move(row));
     }
-    if (!sec.rows.empty()) out.sections.push_back(std::move(sec));
+    if (!sec.rows.empty() || !sec.change_requests.empty() || sec.has_forge_signin) out.sections.push_back(std::move(sec));
   }
 
   // 3) 子智能体：只消费完整 catalog 记录；后代已由 controller 按会话事件目录前序展开，不再用 all_sessions 猜。

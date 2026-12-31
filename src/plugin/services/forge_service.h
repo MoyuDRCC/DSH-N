@@ -190,6 +190,9 @@ public:
   bool checkoutPullRequest(std::string_view workspace_utf8, int pr_number, std::string* err = nullptr);
   bool changePullRequestState(std::string_view workspace_utf8, bool reopen, std::string* err = nullptr);
   bool setAutoMerge(std::string_view workspace_utf8, bool enable, std::string* err = nullptr);
+  // 启用自动合并时指定合并方式（merge/squash/rebase），与普通合并菜单保持一致。
+  bool setAutoMergeWithMethod(std::string_view workspace_utf8, bool enable, std::string_view method,
+                              std::string* err = nullptr);
   void requestPrDiff(std::string_view workspace_utf8);
   void publishPrDiff(std::string_view workspace_utf8, std::string unified_diff, std::string error);
 

@@ -216,6 +216,7 @@ add_library(dsh_ui STATIC
   views/chat/chat_header_view.cpp
   views/chat/session_panel_view.cpp
   views/chat/session_panel_row.cpp
+  views/chat/session_panel_forge.cpp
   views/chat/chat_item_view.cpp
   views/chat/chat_user_image.cpp
   views/chat/chat_turn_tail_view.cpp

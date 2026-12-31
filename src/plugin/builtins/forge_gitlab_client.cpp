@@ -799,8 +799,16 @@ std::string runGitLabWriteActionSync(agent::IExecutionWorld& world,
   if (action == "close") return run("glab mr close" + num_arg + repo_flag);
   if (action == "reopen") return run("glab mr reopen" + num_arg + repo_flag);
   if (action == "auto_merge") {
-    if (forgeLowerAscii(param) != "off") {
+    const std::string p = forgeLowerAscii(param);
+    if (p != "off") {
+      std::string method = "merge";
+      if (const size_t bar = p.find('|'); bar != std::string::npos) {
+        const std::string m = p.substr(bar + 1);
+        if (m == "squash" || m == "rebase") method = m;
+      }
       std::string cmd = "glab mr merge" + num_arg + repo_flag + " -y --auto-merge";
+      if (method == "squash") cmd += " --squash";
+      else if (method == "rebase") cmd += " --rebase";
       if (forgeIsHexCommitSha(prior.head_sha)) cmd += " --sha " + prior.head_sha;
       return run(std::move(cmd));
     }

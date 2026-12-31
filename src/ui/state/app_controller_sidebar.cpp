@@ -1210,6 +1210,9 @@ void AppController::removeDeletedSessionRows(const std::vector<std::string>& ses
     (void)dock_state_.closeSessionTab(id);
     send_error_notices_.erase(id);
     session_drafts_.erase(id);
+    forge_card_expanded_by_session_.erase(id);
+    forge_cards_unfolded_.erase(id);
+    std::erase_if(forge_requested_urls_, [&](const std::string& k) { return k.starts_with(id + "|"); });
     if (reveal_session_id_ == id) reveal_session_id_.clear();
     if (reveal_flash_session_id_ == id) {
       reveal_flash_session_id_.clear();

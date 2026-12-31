@@ -312,6 +312,8 @@ public:
   void requestRecompose() override { notifyUiChanged(); }
   void navigateMainPage(MainPage page, std::string plugin_page_id = {}) override;
   void openDockTab(std::wstring_view kind, std::wstring_view title = {}) override;
+  // 从会话面板卡片打开指定 PR/MR 的评审页签（无 URL 时回到 Forge 工作区页）。
+  void openForgeChangeRequestReview(const std::string& url, const std::wstring& title);
   bool isDockTabVisible(std::wstring_view kind) const override;
   void toggleDockTab(std::wstring_view kind, std::wstring_view title = {}) override;
   bool isSessionRunning() const noexcept override { return isAgentRunning(); }
@@ -927,6 +929,11 @@ public:
 
   // 会话面板与会话岛状态（剩余宽度 ≥ 348px 时自动停靠，支持跨重启持久化钉住与分区顺序）
   bool isSessionPanelPinned() const noexcept { return session_panel_pinned_; }
+  // 会话面板变更请求卡片：>3 折叠与单卡展开状态按会话记忆，面板隐藏后仍保留。
+  bool forgeCardsUnfolded(const std::string& session_id) const;
+  void setForgeCardsUnfolded(const std::string& session_id, bool unfolded);
+  bool forgeCardExpanded(const std::string& session_id, const std::string& key, bool default_value) const;
+  void setForgeCardExpanded(const std::string& session_id, const std::string& key, bool expanded);
   void setSessionPanelPinned(bool p);
   bool isSessionPanelOverlayOpen() const noexcept { return session_panel_overlay_open_; }
   void setSessionPanelOverlayOpen(bool o);

@@ -37,6 +37,8 @@ struct ForgeAsyncCoord {
   std::unordered_map<std::string, int64_t> last_turn_refresh_ms;
   // 缓存每个工作区键（含 url:<pr_url>）关联的会话 ID，供异步动作解析 SSH/Worktree 世界
   std::unordered_map<std::string, std::string> ws_session_ids;
+  // 记住会话的常规工作区路径；按 URL 拉取快照时若会话世界尚未绑定，用该路径而非进程当前目录创建世界
+  std::unordered_map<std::string, std::string> session_workspaces;
 };
 
 // 快速判断工作区是否位于 Git 仓库内（远程工作区交由后台 World 判定，本地向上探测 .git）
@@ -513,7 +515,15 @@ std::string runForgeWriteActionSync(agent::IExecutionWorld& world,
   if (action == "close") return run("gh pr close" + num_arg + repo_flag);
   if (action == "reopen") return run("gh pr reopen" + num_arg + repo_flag);
   if (action == "auto_merge") {
-    return run("gh pr merge" + num_arg + repo_flag + (forgeLowerAscii(param) == "off" ? " --disable-auto" : " --auto --merge"));
+    const std::string p = forgeLowerAscii(param);
+    if (p == "off") return run("gh pr merge" + num_arg + repo_flag + " --disable-auto");
+    std::string method = "merge";
+    if (const size_t bar = p.find('|'); bar != std::string::npos) {
+      const std::string m = p.substr(bar + 1);
+      if (m == "squash" || m == "rebase") method = m;
+    }
+    const std::string flag = method == "squash" ? " --squash" : (method == "rebase" ? " --rebase" : " --merge");
+    return run("gh pr merge" + num_arg + repo_flag + " --auto" + flag);
   }
   if (action == "rerun") {
     std::vector<std::string> run_ids;
@@ -651,14 +661,25 @@ public:
       if (ws.empty() || sid.empty()) return;
       std::scoped_lock lk(coord->mu);
       coord->ws_session_ids[ws] = sid;
+      if (!ws.starts_with("url:")) coord->session_workspaces[sid] = ws;
     };
     auto resolveWorldFor = [coord, worlds](const std::string& sid, const std::string& ws) {
       std::string eff_sid = sid;
-      if (eff_sid.empty()) {
+      std::string ws_path = ws;
+      bool url_key = ws.starts_with("url:");
+      {
         std::scoped_lock lk(coord->mu);
-        if (auto it = coord->ws_session_ids.find(ws); it != coord->ws_session_ids.end()) eff_sid = it->second;
+        if (url_key) {
+          if (eff_sid.empty()) {
+            if (auto it = coord->ws_session_ids.find(ws); it != coord->ws_session_ids.end()) eff_sid = it->second;
+          }
+          // URL 标签页无需仓库 cwd，但世界仍应根植于会话工作区，避免沙箱对进程当前目录做 ACL 失败
+          if (!eff_sid.empty()) {
+            if (auto it = coord->session_workspaces.find(eff_sid); it != coord->session_workspaces.end()) ws_path = it->second;
+          }
+        }
       }
-      return worlds->resolve(eff_sid, ws.starts_with("url:") ? std::string{} : ws);
+      return worlds->resolve(eff_sid, url_key ? ws_path : ws);
     };
     auto resolveRefresh = [](agent::IExecutionWorld& w, const std::string& ws_key,
                              const std::vector<std::string>& hosts, const ForgeHostRoutingConfig& routing,
@@ -891,6 +912,7 @@ public:
       std::scoped_lock lk(coord->mu);
       std::erase_if(coord->persisted_bindings, [&](const std::string& k) { return k.starts_with(prefix); });
       std::erase_if(coord->ws_session_ids, [&](const auto& kv) { return kv.second == notice.session_id; });
+      coord->session_workspaces.erase(notice.session_id);
     });
 
     ctx.registerSlashCommand(

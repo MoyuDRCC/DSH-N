@@ -753,14 +753,21 @@ Result<Environment> WorkspaceRegistry::updateEnvironment(std::string env_id, std
 }
 
 Result<ResourceCheck> WorkspaceRegistry::checkResources(const std::vector<DirectoryResource>& resources) {
-  std::lock_guard<std::mutex> lk(mu_);
-  if (!installation_directory_error_.empty())
-    return regError("workspace/installation-directory-config-invalid", installation_directory_error_);
+  // 先在锁内拷贝安装目录配置，释放锁后再做文件系统检查，避免慢盘阻塞 UI 渲染路径的工作区查询。
+  std::string installation_error;
+  std::string installation_dir;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    installation_error = installation_directory_error_;
+    installation_dir = installation_directory_;
+  }
+  if (!installation_error.empty())
+    return regError("workspace/installation-directory-config-invalid", installation_error);
   ResourceCheck out;
   for (const auto& res : resources) {
     ResourceCheckItem item; item.path = res.path;
     const bool ssh = startsWith(res.path, "ssh://");
-    if (!ssh && !installation_directory_.empty()) {
+    if (!ssh && !installation_dir.empty()) {
       // 与 create/updateEnvironment 一致：先规范化本地目录再判守卫（解析符号链接/junction 与长路径前缀）
       std::string candidate = res.path;
       if (res.kind == "dir" && !res.path.empty()) {
@@ -768,7 +775,7 @@ Result<ResourceCheck> WorkspaceRegistry::checkResources(const std::vector<Direct
         std::string canonical = canonicalDirOrError(res.path, ok);
         if (ok) candidate = std::move(canonical);
       }
-      if (insideInstallationDirectory(candidate, installation_directory_))
+      if (insideInstallationDirectory(candidate, installation_dir))
         out.inside_installation_directory.push_back(res.path);
     }
     if (ssh) { item.local = false; item.available = true; out.items.push_back(item); continue; }

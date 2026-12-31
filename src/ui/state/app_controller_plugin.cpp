@@ -483,6 +483,7 @@ void AppController::onWindowActivatedForCuaStatus() {
 
 // 主窗口重获焦点时按 10 秒节流异步刷新当前工作区与右侧栏已打开的 Forge PR/MR 页签
 void AppController::onWindowActivatedForForgeRefresh() {
+  if (isSessionPanelPinned() || isSessionPanelOverlayOpen()) refreshEnvironmentResourcesCheck();
   if (!plugin_mgr_) return;
   auto forge_svc = plugin_mgr_->services().get<plugin::ForgeService>();
   if (!forge_svc) return;

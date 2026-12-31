@@ -935,6 +935,21 @@ private:
   std::unordered_map<std::string, QuestionWizardDraft> question_wizard_drafts_;
   std::string active_environment_id_;
   std::string active_environment_cwd_;
+  // 环境目录资源检查：UI 渲染只读缓存，实际 stat 放到后台线程，避免在渲染路径持锁扫盘。
+  std::string environment_resources_key_;
+  std::vector<bool> environment_resources_available_;
+  bool environment_resources_check_in_flight_ = false;
+  uint64_t environment_resources_check_gen_ = 0;
+  std::vector<std::string> collectActiveEnvironmentDirPaths();
+  void startEnvironmentResourcesCheck(const std::vector<std::string>& paths, const std::string& key);
+  void refreshEnvironmentResourcesCheck();
+  // 会话面板变更请求卡片：按 URL 记忆展开/折叠，按会话记忆 >3 的列表展开；首次出现时按 URL 拉取完整快照。
+  std::unordered_map<std::string, std::unordered_map<std::string, bool>> forge_card_expanded_by_session_;
+  std::unordered_set<std::string> forge_cards_unfolded_;
+  std::unordered_set<std::string> forge_requested_urls_;
+  // 面板最近一次触发变更请求刷新的会话/工作区上下文；仅在切换时刷新，避免渲染循环发起网络请求。
+  std::string session_panel_forge_context_;
+
   float last_window_width_ = 1440.f;
   // 外部插件宿主事件防抖与分组内新建工作区上下文
   bool workspace_initial_scan_done_ = false;

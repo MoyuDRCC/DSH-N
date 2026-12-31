@@ -429,6 +429,11 @@ bool ForgeService::changePullRequestState(std::string_view workspace_utf8, bool 
 }
 
 bool ForgeService::setAutoMerge(std::string_view workspace_utf8, bool enable, std::string* err) {
+  return setAutoMergeWithMethod(workspace_utf8, enable, "merge", err);
+}
+
+bool ForgeService::setAutoMergeWithMethod(std::string_view workspace_utf8, bool enable, std::string_view method,
+                                           std::string* err) {
   ActionImplFn fn;
   {
     std::scoped_lock lk(mu_);
@@ -438,7 +443,13 @@ bool ForgeService::setAutoMerge(std::string_view workspace_utf8, bool enable, st
     if (err) *err = "Forge plugin is not active.";
     return false;
   }
-  return fn(std::string(workspace_utf8), "auto_merge", enable ? "on" : "off", err);
+  std::string param = "off";
+  if (enable) {
+    std::string m = lowerAscii(method);
+    if (m != "squash" && m != "rebase") m = "merge";
+    param = "on|" + m;
+  }
+  return fn(std::string(workspace_utf8), "auto_merge", std::move(param), err);
 }
 
 void ForgeService::requestPrDiff(std::string_view workspace_utf8) {
