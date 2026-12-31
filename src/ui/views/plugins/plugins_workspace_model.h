@@ -16,7 +16,7 @@
 namespace dsh::ui {
 
 inline constexpr float kPluginWorkspaceHeaderHeight = 52.f;
-inline constexpr float kPluginWorkspaceSidebarWidth = 226.f;
+inline constexpr float kPluginWorkspaceSidebarWidth = 212.f;
 inline constexpr float kPluginWorkspaceContentMaxWidth = 960.f;
 inline constexpr float kPluginWorkspaceDetailPaddingTop = 44.f;
 inline constexpr float kPluginWorkspaceDetailPaddingX = 40.f;
@@ -85,7 +85,7 @@ inline std::string pluginWorkspaceKeyTarget(std::string_view key, std::string_vi
   return key.starts_with(prefix) ? std::string(key.substr(prefix.size())) : std::string{};
 }
 
-// 分组固定顺序：已安装插件 → 内置插件配置 → 连接器 → 实验性插件
+// 分组固定顺序：已安装 → 内置 → 连接器 → 实验性
 inline int pluginWorkspaceGroupRank(std::string_view id) noexcept {
   if (id == "installed") return 0;
   if (id == "builtin") return 1;

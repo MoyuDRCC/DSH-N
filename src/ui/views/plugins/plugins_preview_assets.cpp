@@ -116,12 +116,12 @@ int findPreviewAssetIndex(std::string_view plugin_id) noexcept {
   return -1;
 }
 
-// 2× 预览图严格 2 槽 LRU 缓存：单张 1280×600 RGBA ≈ 2.93 MiB，峰值 <= 5.86 MiB，保护 ImageStore 32 MiB 预算
+// 2× 预览图严格 2 槽 LRU 缓存：单张 1280×720 RGBA ≈ 3.52 MiB，峰值 <= 7.03 MiB，保护 ImageStore 32 MiB 预算
 class ConnectorPreviewCache {
  public:
   static constexpr size_t kMaxSlots = 2;
 
-  el::ImageRef acquire(int asset_index, bool english) {
+  el::ImageRef acquire(int asset_index, bool english, float& src_w, float& src_h) {
     const auto& table = previewAssetTable();
     if (asset_index < 0 || static_cast<size_t>(asset_index) >= table.size()) return {};
     el::ImageStore* store = el::imagesOrNull();
@@ -141,6 +141,8 @@ class ConnectorPreviewCache {
     for (size_t i = 0; i < slots_.size(); ++i) {
       if (slots_[i].asset_index != asset_index || slots_[i].english != english) continue;
       if (el::ImageRef ref = store->acquireHandle(slots_[i].handle); ref.valid()) {
+        src_w = slots_[i].handle.width;
+        src_h = slots_[i].handle.height;
         if (i != 0) {
           std::rotate(slots_.begin(), slots_.begin() + static_cast<std::ptrdiff_t>(i),
                       slots_.begin() + static_cast<std::ptrdiff_t>(i + 1));
@@ -164,6 +166,8 @@ class ConnectorPreviewCache {
 
     el::ImageHandle handle = store->create(png_data, png_size);
     if (!handle.valid()) return {};
+    src_w = handle.width;
+    src_h = handle.height;
     el::ImageRef ref = store->acquireHandle(handle);
     if (!ref.valid()) {
       store->release(handle);
@@ -239,13 +243,14 @@ void renderConnectorPreviewImage(std::string_view plugin_id,
   const int asset_index = findPreviewAssetIndex(plugin_id);
   if (asset_index < 0) return;
 
-  constexpr float kPreviewAspectRatio = 300.f / 640.f;
+  constexpr float kPreviewAspectRatio = 9.f / 16.f;
   // 非正数表示不设上限、铺满容器宽度；正数保留旧的最大宽度上限
   const bool has_max_w = max_width > 0.f && std::isfinite(max_width);
   const float capped_max_w = has_max_w ? max_width : 0.f;
 
-  // 外层按需锁定 maxWidth 与 12px 圆角裁剪，避免 2× 1280×600 位图按 96 DPI 撑破布局
-  el::Modifier box_mod = el::Mod().fillMaxWidth().background(pal.bg_subtle).radius(12.f).clipContent();
+  // 16:9 容器按需锁定 maxWidth，按原图比例 contain 绘制（其它插件 1280×600 预览留边不裁切）
+  el::Modifier box_mod = el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_card, 0.5f)
+                             .radius(14.f).clipContent();
   if (has_max_w) {
     box_mod.set |= el::kModMaxWidth;
     box_mod.maxWidth = capped_max_w;
@@ -259,9 +264,15 @@ void renderConnectorPreviewImage(std::string_view plugin_id,
     };
     pb.paint = [asset_index, english](el::Canvas& cv, const el::Rect& r) {
       if (r.w <= 0.f || r.h <= 0.f) return;
-      if (el::ImageRef ref = previewCache().acquire(asset_index, english); ref.valid()) {
-        cv.drawImage(ref, r, el::Rect{}, 1.f);
-      }
+      float src_w = 0.f;
+      float src_h = 0.f;
+      el::ImageRef ref = previewCache().acquire(asset_index, english, src_w, src_h);
+      if (!ref.valid() || src_w <= 0.f || src_h <= 0.f) return;
+      const float fit = std::min(r.w / src_w, r.h / src_h);
+      const float draw_w = src_w * fit;
+      const float draw_h = src_h * fit;
+      const el::Rect dst{r.x + (r.w - draw_w) * 0.5f, r.y + (r.h - draw_h) * 0.5f, draw_w, draw_h};
+      cv.drawImage(ref, dst, {0.f, 0.f, src_w, src_h}, 1.f);
     };
     el::ui::PaintBox(pb, el::Mod().fillMaxWidth());
   });

@@ -58,6 +58,42 @@ std::wstring subagentModelOptionLabel(const std::vector<ModelProviderGroupView>&
   return name + L" · " + subagentProviderLabel(groups, group);
 }
 
+// 子智能体配置卡文本：显式行高对齐上游表单排版
+void renderSubagentText(std::wstring_view text, float size, int weight, el::TokenId color, float line_h,
+                        el::Modifier mod = {}) {
+  el::FontSpec f = el::Tok::font(el::Tk::kFontBase);
+  f.size = size;
+  f.weight = weight;
+  f.lineHeight = line_h;
+  el::ui::TextProps tp{text, el::Tk::kFontBase, color};
+  tp.fontSpec = &f;
+  el::ui::Text(tp, std::move(mod));
+}
+
+// 12px/1.5 三级说明文本
+void renderSubagentHint(std::wstring_view text, bool danger = false) {
+  if (!text.empty()) {
+    renderSubagentText(text, 12.f, 400, danger ? el::Tk::kColorDanger : el::Tk::kColorTextPlaceholder, 18.f,
+                       el::Mod().fillMaxWidth());
+  }
+}
+
+// 提供方头的 ghost 文字按钮（10px，28px 高）
+void renderSubagentGhostBtn(std::wstring_view label, const DshPalette& pal, std::function<void()> on_click) {
+  renderHoverSurface(
+      el::LayoutKind::Row,
+      el::Mod()
+          .fixedHeight(28.f)
+          .padding(6.f, 0.f)
+          .alignItems(el::Align::Center)
+          .justifyContent(el::Justify::Center)
+          .cursorShape(el::CursorShape::Hand),
+      el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
+      el::ui::makeActivatableHandler(std::move(on_click)),
+      [&]() { renderSubagentText(label, 10.f, 500, el::Tk::kColorTextPlaceholder, 18.f); },
+      el::Color(0u), true);
+}
+
 void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
                               const plugin::PluginRuntimeInfo& p,
                               const DshPalette& pal) {
@@ -177,213 +213,312 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
 
     fx.frame(dirty, depth_ok && active_ok && !model_invalid,
              [ctrl, patch]() mutable { ctrl->savePluginConfig("subagent", std::move(patch)); }, [&]() {
-      el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
-        renderPluginFormText(ctrl->tr(L"运行限制", L"Limits"), 14.f, 600, el::Tk::kColorTextPrimary);
-        el::ui::Row(el::Mod().fillMaxWidth().gapSize(16.f).alignItems(el::Align::Start), [&]() {
-          el::ui::Box(el::Mod().growWeight(1.f), [&]() {
-            fx.input("max_depth", ctrl->tr(L"最大递归深度", L"Maximum recursion depth"), snap.depth_text, depth_ph,
-                     !depth_ok, !depth_ok ? ctrl->tr(L"请输入不小于 0 的整数，或留空恢复默认。", L"Enter a whole number >= 0, or leave blank for default.") : L"",
-                     bindStagedField(draft_st, &SubagentCardDraft::depth_text, "max_depth"), depth_tip);
-          });
-          el::ui::Box(el::Mod().growWeight(1.f), [&]() {
-            fx.input("max_active", ctrl->tr(L"子智能体并行数量上限", L"Subagent parallelism limit"), snap.active_text, active_ph,
-                     !active_ok, !active_ok ? ctrl->tr(L"请输入不小于 1 的整数，或留空恢复默认。", L"Enter a whole number >= 1, or leave blank for default.") : L"",
-                     bindStagedField(draft_st, &SubagentCardDraft::active_text, "max_active"), active_tip);
+      el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
+        // 运行限制小节
+        el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 16.f, 0.f, 16.f).gapSize(12.f), [&]() {
+          renderSubagentText(ctrl->tr(L"运行限制", L"Limits"), 13.f, 600, el::Tk::kColorTextPrimary, 19.5f);
+          el::ui::Row(el::Mod().fillMaxWidth().gapSize(16.f).alignItems(el::Align::Start), [&]() {
+            el::ui::Box(el::Mod().growWeight(1.f), [&]() {
+              fx.input("max_depth", ctrl->tr(L"最大递归深度", L"Maximum recursion depth"), snap.depth_text, depth_ph,
+                       !depth_ok, !depth_ok ? ctrl->tr(L"请输入不小于 0 的整数，或留空恢复默认。", L"Enter a whole number >= 0, or leave blank for default.") : L"",
+                       bindStagedField(draft_st, &SubagentCardDraft::depth_text, "max_depth"), depth_tip);
+            });
+            el::ui::Box(el::Mod().growWeight(1.f), [&]() {
+              fx.input("max_active", ctrl->tr(L"子智能体并行数量上限", L"Subagent parallelism limit"), snap.active_text, active_ph,
+                       !active_ok, !active_ok ? ctrl->tr(L"请输入不小于 1 的整数，或留空恢复默认。", L"Enter a whole number >= 1, or leave blank for default.") : L"",
+                       bindStagedField(draft_st, &SubagentCardDraft::active_text, "max_active"), active_tip);
+            });
           });
         });
-      });
 
-      fx.divider();
+        // 两个小节之间的 0.5px 发丝线
+        el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
 
-      el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
-        renderPluginFormText(ctrl->tr(L"模型选择", L"Model selection"), 14.f, 600, el::Tk::kColorTextPrimary);
+        // 模型选择小节
+        el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 16.f, 0.f, 16.f), [&]() {
+          renderSubagentText(ctrl->tr(L"模型选择", L"Model selection"), 13.f, 600, el::Tk::kColorTextPrimary, 19.5f);
 
-        static constexpr std::string_view kInheritRoute = "__inherit__";
-        std::vector<el::ui::SelectOption> default_opts;
-        default_opts.push_back({std::wstring(ctrl->tr(L"与父 Agent 相同", L"Same as parent agent")), L"__inherit__"});
-        for (const auto& g : groups) {
-          for (const auto& m : g.models) {
-            const std::string rk = m.provider_id + "/" + m.model_id;
-            default_opts.push_back({subagentModelOptionLabel(groups, g, m), utf::utf8ToWide(rk)});
-          }
-        }
-        // 已保存或草稿中的默认模型不在当前目录时仍需可选项，避免下拉丢失默认选择
-        auto append_unavailable_default = [&](const std::string& rk) {
-          if (rk.empty() || available_keys.contains(rk)) return;
-          const std::wstring value = utf::utf8ToWide(rk);
-          for (const auto& opt : default_opts) {
-            if (opt.value == value) return;
-          }
-          default_opts.push_back({value + std::wstring(ctrl->tr(L"（当前不可用）", L" (Currently unavailable)")), value});
-        };
-        append_unavailable_default(eff_default_model);
-        append_unavailable_default(snap.default_model);
-        fx.select("default_model", ctrl->tr(L"子智能体默认模型", L"Default Subagent model"), default_opts,
-                  snap.default_model.empty() ? kInheritRoute : std::string_view(snap.default_model),
-                  ctrl->tr(L"父智能体未指定模型时使用此项。",
-                           L"Used when an agent starts a Subagent without choosing a model. A delegation tool with its own configured model keeps that model."),
-                  [draft_st](std::string v) mutable {
-                    auto d = draft_st.peek();
-                    // 切换默认项只改 default_model，不改 selected_models：旧默认项自动恢复其手动勾选状态
-                    d.default_model = (v == "__inherit__") ? std::string{} : std::move(v);
-                    d.reset_keys.erase("default_model");
-                    draft_st.set(std::move(d));
-                  });
-
-        fx.toggle("allow_model_selection", ctrl->tr(L"允许 Agent 为子智能体选择模型", L"Allow agents to choose models for Subagents"),
-                  snap.allow_model_selection
-                      ? ctrl->tr(L"开启后，Agent 可以从下方授权模型中，为每个子智能体选择提供方、模型和推理强度。修改会立即对所有会话生效。",
-                                 L"When enabled, agents can choose a provider, model, and reasoning effort for each Subagent from the authorized models below. Changes apply immediately to every session.")
-                      : ctrl->tr(L"关闭后，子智能体使用配置的默认模型或继承父 Agent 的模型。",
-                                 L"Subagents use configured defaults or inherit the parent agent's model. Saved model choices are retained."),
-                  snap.allow_model_selection, [draft_st](bool next_on) mutable {
-                    auto d = draft_st.peek();
-                    d.allow_model_selection = next_on;
-                    // 关闭时清空折叠状态，重新开启后所有提供方恢复默认展开
-                    if (!next_on) d.collapsed_groups.clear();
-                    d.reset_keys.erase("allow_model_selection");
-                    draft_st.set(std::move(d));
-                  });
-
-        if (snap.allow_model_selection) {
-          el::ui::Key(pluginFormKeyHash("subagent:models_panel"), [&]() {
-            fx.subPanel(12.f, [&]() {
-              fx.headRow("allowed_models", ctrl->tr(L"Agent 可选择的模型", L"Models agents may choose"));
-              // 手动勾选切换：默认项锁定，不进入手动集合；切换默认后旧默认项按这里的手动状态恢复
-              auto manualToggler = [draft_st](std::string rk) {
-                return [draft_st, rk = std::move(rk)](bool next_on) mutable {
+          // 允许 Agent 选择模型：标题与开关在同一行两端对齐
+          el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f).padding(0.f, 12.f, 0.f, 12.f), [&]() {
+            el::ui::Row(el::Mod().fillMaxWidth().gapSize(16.f).alignItems(el::Align::Start), [&]() {
+              renderSubagentText(ctrl->tr(L"允许 Agent 为子智能体选择模型", L"Allow agents to choose models for Subagents"),
+                                 13.f, 400, el::Tk::kColorTextPrimary, 19.5f, el::Mod().growWeight(1.f));
+              if (fx.isOverriddenDraft("allow_model_selection")) {
+                renderFieldResetBadge(ctrl, pal, "allow_model_selection", fx.on_reset);
+              }
+              el::ui::Key(pluginFormKeyHash("pf_sw:allow_model_selection"), [&]() {
+                el::ui::SwitchProps sw;
+                sw.checked = snap.allow_model_selection;
+                sw.onChange = [draft_st](bool next_on) mutable {
                   auto d = draft_st.peek();
-                  if (rk == d.default_model) return;
-                  if (next_on) d.selected_models.insert(rk);
-                  else d.selected_models.erase(rk);
-                  d.reset_keys.erase("allowed_models");
+                  d.allow_model_selection = next_on;
+                  // 关闭时清空折叠状态，重新开启后所有提供方恢复默认展开
+                  if (!next_on) d.collapsed_groups.clear();
+                  d.reset_keys.erase("allow_model_selection");
                   draft_st.set(std::move(d));
                 };
+                el::ui::Switch(sw);
+              });
+            });
+            renderSubagentHint(
+                snap.allow_model_selection
+                    ? ctrl->tr(L"开启后，Agent 可以从下方授权模型中，为每个子智能体选择提供方、模型和推理强度。修改会立即对所有会话生效。",
+                               L"When enabled, agents can choose a provider, model, and reasoning effort for each Subagent from the authorized models below. Changes apply immediately to every session.")
+                    : ctrl->tr(L"关闭后，子智能体使用配置的默认模型或继承父 Agent 的模型。",
+                               L"Subagents use configured defaults or inherit the parent agent's model. Saved model choices are retained."));
+          });
+
+          // 默认模型：说明在左，右侧下拉
+          static constexpr std::string_view kInheritRoute = "__inherit__";
+          std::vector<el::ui::SelectOption> default_opts;
+          default_opts.push_back({std::wstring(ctrl->tr(L"与父 Agent 相同", L"Same as parent agent")), L"__inherit__"});
+          for (const auto& g : groups) {
+            for (const auto& m : g.models) {
+              const std::string rk = m.provider_id + "/" + m.model_id;
+              default_opts.push_back({subagentModelOptionLabel(groups, g, m), utf::utf8ToWide(rk)});
+            }
+          }
+          // 已保存或草稿中的默认模型不在当前目录时仍需可选项，避免下拉丢失默认选择
+          auto append_unavailable_default = [&](const std::string& rk) {
+            if (rk.empty() || available_keys.contains(rk)) return;
+            const std::wstring value = utf::utf8ToWide(rk);
+            for (const auto& opt : default_opts) {
+              if (opt.value == value) return;
+            }
+            default_opts.push_back({value + std::wstring(ctrl->tr(L"（当前不可用）", L" (Currently unavailable)")), value});
+          };
+          append_unavailable_default(eff_default_model);
+          append_unavailable_default(snap.default_model);
+          el::ui::Row(el::Mod().fillMaxWidth().gapSize(16.f).alignItems(el::Align::Center), [&]() {
+            el::ui::Column(el::Mod().growWeight(1.f).gapSize(6.f).padding(0.f, 12.f, 0.f, 12.f), [&]() {
+              el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+                renderSubagentText(ctrl->tr(L"子智能体默认模型", L"Default Subagent model"), 13.f, 400,
+                                   el::Tk::kColorTextPrimary, 19.5f);
+                if (fx.isOverriddenDraft("default_model")) {
+                  renderFieldResetBadge(ctrl, pal, "default_model", fx.on_reset);
+                }
+              });
+              renderSubagentHint(ctrl->tr(
+                  L"父智能体未指定模型时使用此项。",
+                  L"Used when an agent starts a Subagent without choosing a model. A delegation tool with its own configured model keeps that model."));
+            });
+            el::ui::Key(pluginFormKeyHash("pf_sel:default_model"), [&]() {
+              el::ui::SelectProps sp;
+              sp.options = &default_opts;
+              sp.value = utf::utf8ToWide(snap.default_model.empty() ? std::string(kInheritRoute) : snap.default_model);
+              sp.onChange = [draft_st](std::wstring v) mutable {
+                const std::string key = utf::wideToUtf8(v);
+                auto d = draft_st.peek();
+                // 切换默认项只改 default_model，不改 selected_models：旧默认项自动恢复其手动勾选状态
+                d.default_model = (key == "__inherit__") ? std::string{} : key;
+                d.reset_keys.erase("default_model");
+                draft_st.set(std::move(d));
               };
+              el::ui::Select(sp, el::Mod().fixedWidth(240.f));
+            });
+          });
 
-              // 通用模型行：默认项强勾并禁用交互；不可用项保留展示且仅默认项锁定
-              auto renderRow = [&](const std::string& key_tag, const std::wstring& title, const std::wstring& secondary,
-                                   bool checked, bool locked, bool unavailable, std::function<void(bool)> on_toggle) {
-                el::ui::Key(pluginFormKeyHash(key_tag), [&]() {
-                  el::ui::Row(el::Mod().fillMaxWidth().padding(4.f, 3.f).gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                    el::ui::CheckboxProps cb;
-                    cb.checked = checked;
-                    cb.disabled = locked;
-                    cb.onChange = on_toggle;
-                    el::ui::Checkbox(cb);
-                    el::ui::Row(
-                        el::Mod().growWeight(1.f).gapSize(6.f).alignItems(el::Align::Center)
-                            .cursorShape(locked ? el::CursorShape::Arrow : el::CursorShape::Hand),
-                        [checked, locked, on_toggle](el::Event& ev) mutable {
-                          if (!locked && ev.type == el::EventType::PointerDown && ev.button == 0) {
-                            on_toggle(!checked);
-                            return true;
-                          }
-                          return false;
-                        },
-                        [&]() {
-                          renderPluginFormText(title, 13.f, 500, el::Tk::kColorTextPrimary);
-                          if (!secondary.empty()) {
-                            renderPluginFormText(secondary, 11.5f, 400, el::Tk::kColorTextPlaceholder,
-                                                 el::Mod().growWeight(1.f), false, true);
-                          } else {
-                            el::ui::Box(el::Mod().growWeight(1.f));
-                          }
-                          if (locked) renderPluginStatusTag(ctrl->tr(L"默认", L"Default"), PluginTagTone::Info, pal);
-                          if (unavailable) {
-                            renderPluginStatusTag(ctrl->tr(L"当前不可用", L"Currently unavailable"), PluginTagTone::Neutral, pal);
-                          }
-                        });
-                  });
-                });
-              };
+          if (snap.allow_model_selection) {
+            el::ui::Column(el::Mod().fillMaxWidth().gapSize(10.f), [&]() {
+              el::ui::Key(pluginFormKeyHash("subagent:models_panel"), [&]() {
+                // 授权模型 fieldset：0.5px 外框 + 280px 高度内可滚动列表
+                el::ui::Column(
+                    el::Mod().fillMaxWidth().border(pal.border_l4, 0.5f).radius(12.f).padding(10.f).gapSize(6.f),
+                    [&]() {
+                      el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+                        renderSubagentText(ctrl->tr(L"Agent 可选择的模型", L"Models agents may choose"), 12.f, 400,
+                                           el::Tk::kColorTextSecondary, 18.f, el::Mod().padding(4.f, 0.f));
+                        if (fx.isOverriddenDraft("allowed_models")) {
+                          renderFieldResetBadge(ctrl, pal, "allowed_models", fx.on_reset);
+                        }
+                      });
+                      (void)renderBoundedScrollContainer(236.f, true, pal.bg_surface, 12.f, 4.f, 0.f, [&]() {
+                        // 手动勾选切换：默认项锁定，不进入手动集合；切换默认后旧默认项按这里的手动状态恢复
+                        auto manualToggler = [draft_st](std::string rk) {
+                          return [draft_st, rk = std::move(rk)](bool next_on) mutable {
+                            auto d = draft_st.peek();
+                            if (rk == d.default_model) return;
+                            if (next_on) d.selected_models.insert(rk);
+                            else d.selected_models.erase(rk);
+                            d.reset_keys.erase("allowed_models");
+                            draft_st.set(std::move(d));
+                          };
+                        };
 
-              // 父模型授权项独立于提供方分组；默认继承父模型时它即默认项，始终勾选且不可取消
-              const bool inherit_default = snap.default_model.empty();
-              renderRow("sub_parent", std::wstring(ctrl->tr(L"与父 Agent 相同", L"Same as parent agent")), L"",
-                        inherit_default || snap.allow_parent_model, inherit_default, false,
-                        [draft_st, inherit_default](bool next_on) mutable {
-                          if (inherit_default) return;
-                          auto d = draft_st.peek();
-                          d.allow_parent_model = next_on;
-                          draft_st.set(std::move(d));
-                        });
+                        // 模型行：checkbox + 模型 ID/模型名 + 纯文字状态，整行悬停高亮
+                        auto renderRow = [&](const std::string& key_tag, const std::wstring& title,
+                                             const std::wstring& secondary, bool checked, bool locked, bool unavailable,
+                                             std::function<void(bool)> on_toggle) {
+                          el::ui::Key(pluginFormKeyHash(key_tag), [&]() {
+                            const std::wstring status =
+                                unavailable ? std::wstring(ctrl->tr(L"当前不可用", L"Currently unavailable"))
+                                            : (locked ? std::wstring(ctrl->tr(L"默认", L"Default")) : std::wstring{});
+                            renderHoverSurface(
+                                el::LayoutKind::Row,
+                                el::Mod()
+                                    .fillMaxWidth()
+                                    .padding(6.f, 5.f)
+                                    .gapSize(8.f)
+                                    .alignItems(el::Align::Center)
+                                    .cursorShape(locked ? el::CursorShape::Arrow : el::CursorShape::Hand),
+                                el::Color(0u), locked ? el::Color(0u) : pal.bg_hover, 9.f, el::Color(0u), 0.f,
+                                el::EventFn{}, [&]() {
+                                  el::ui::CheckboxProps cb;
+                                  cb.checked = checked;
+                                  cb.disabled = locked;
+                                  cb.onChange = on_toggle;
+                                  el::ui::Checkbox(cb);
+                                  el::ui::Row(
+                                      el::Mod().growWeight(1.f).gapSize(8.f).alignItems(el::Align::Center).wrapItems(true),
+                                      [checked, locked, on_toggle](el::Event& ev) mutable {
+                                        if (!locked && ev.type == el::EventType::PointerDown && ev.button == 0) {
+                                          on_toggle(!checked);
+                                          return true;
+                                        }
+                                        return false;
+                                      },
+                                      [&]() {
+                                        renderSubagentText(title, 14.f, 400, el::Tk::kColorTextPrimary, 22.f);
+                                        if (!secondary.empty()) {
+                                          renderSubagentText(secondary, 13.f, 400, el::Tk::kColorTextSecondary, 20.f);
+                                        }
+                                      });
+                                  if (!status.empty()) {
+                                    renderSubagentText(status, 11.f, 400, el::Tk::kColorTextPlaceholder, 16.5f);
+                                  }
+                                },
+                                el::Color(0u), false, locked);
+                          });
+                        };
 
-              for (const auto& g : groups) {
-                if (g.models.empty()) continue;
-                const std::wstring provider_label = subagentProviderLabel(groups, g);
-                const bool collapsed = snap.collapsed_groups.contains(g.provider_id);
-                std::vector<std::string> group_rks;
-                for (const auto& m : g.models) group_rks.push_back(m.provider_id + "/" + m.model_id);
-                el::ui::Key(pluginFormKeyHash("sub_grp:" + g.provider_id), [&]() {
-                  el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
-                    auto toggleGroup = [draft_st, pid = g.provider_id]() mutable {
-                      auto d = draft_st.peek();
-                      if (!d.collapsed_groups.erase(pid)) d.collapsed_groups.insert(pid);
-                      draft_st.set(std::move(d));
-                    };
-                    auto setGroupModels = [draft_st, group_rks](bool on) mutable {
-                      auto d = draft_st.peek();
-                      bool changed = false;
-                      for (const auto& rk : group_rks) {
-                        // 全选/全不选只作用于该提供方当前可用且未锁定的模型，默认项与父模型项不参与
-                        if (rk == d.default_model) continue;
-                        if (on) changed = d.selected_models.insert(rk).second || changed;
-                        else changed = (d.selected_models.erase(rk) > 0) || changed;
-                      }
-                      if (changed) d.reset_keys.erase("allowed_models");
-                      draft_st.set(std::move(d));
-                    };
-                    renderHoverSurface(
-                        el::LayoutKind::Row,
-                        el::Mod().fillMaxWidth().padding(4.f, 3.f).gapSize(6.f).alignItems(el::Align::Center)
-                            .cursorShape(el::CursorShape::Hand),
-                        el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
-                        el::ui::makeActivatableHandler(toggleGroup),
-                        [&]() {
-                          renderPluginFormText(provider_label, 12.f, 600, el::Tk::kColorTextSecondary);
-                          renderDshIcon(collapsed ? DshIcon::ChevronRight : DshIcon::ChevronDown, 12.f, pal.text_tertiary);
-                          el::ui::Box(el::Mod().growWeight(1.f));
-                          renderLinkTextBtn(pal, ctrl->tr(L"全选", L"Select all"), false, {},
-                                            [setGroupModels]() mutable { setGroupModels(true); });
-                          renderLinkTextBtn(pal, ctrl->tr(L"全不选", L"Deselect all"), false, {},
-                                            [setGroupModels]() mutable { setGroupModels(false); });
-                        },
-                        pal.bg_active, true);
-                    if (collapsed) return;
-                    for (const auto& m : g.models) {
-                      const std::string rk = m.provider_id + "/" + m.model_id;
-                      const bool locked = (rk == snap.default_model);
-                      const bool checked = locked || snap.selected_models.contains(rk);
-                      const std::wstring title = m.model_id.empty() ? m.display_name : utf::utf8ToWide(m.model_id);
-                      const std::wstring secondary =
-                          (!m.display_name.empty() && m.display_name != title) ? m.display_name : std::wstring{};
-                      renderRow("sub_cand:" + rk, title, secondary, checked, locked, false, manualToggler(rk));
-                    }
-                  });
-                });
-              }
+                        // 父模型授权项独立于提供方分组；默认继承父模型时它即默认项，始终勾选且不可取消
+                        const bool inherit_default = snap.default_model.empty();
+                        renderRow("sub_parent", std::wstring(ctrl->tr(L"与父 Agent 相同", L"Same as parent agent")), L"",
+                                  inherit_default || snap.allow_parent_model, inherit_default, false,
+                                  [draft_st, inherit_default](bool next_on) mutable {
+                                    if (inherit_default) return;
+                                    auto d = draft_st.peek();
+                                    d.allow_parent_model = next_on;
+                                    draft_st.set(std::move(d));
+                                  });
 
-              if (!stale_routes.empty()) {
-                el::ui::Key(pluginFormKeyHash("sub_grp_stale"), [&]() {
-                  el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
-                    renderPluginFormText(ctrl->tr(L"已保存但当前不可用", L"Saved but currently unavailable"), 12.f, 600, el::Tk::kColorTextSecondary);
-                    for (const auto& rk : stale_routes) {
-                      const bool locked = (rk == snap.default_model);
-                      const bool checked = locked || snap.selected_models.contains(rk);
-                      renderRow("sub_cand:" + rk, utf::utf8ToWide(rk), L"", checked, locked, true, manualToggler(rk));
-                    }
-                  });
-                });
-              }
+                        // 组间顶部 0.5px 分隔线：上方 4px 间距，下方由组内 padding-top 10px 留白
+                        auto renderGroupDivider = [&]() {
+                          el::ui::Box(el::Mod()
+                                          .fillMaxWidth()
+                                          .fixedHeight(0.5f)
+                                          .background(pal.border_card)
+                                          .margin(el::Edges(0.f, 4.f, 0.f, 0.f)));
+                        };
 
-              if (groups.empty() && stale_routes.empty()) {
-                renderFieldHint(ctrl->tr(L"当前没有模型提供方公布模型。", L"No model provider currently advertises a model."));
+                        for (const auto& g : groups) {
+                          if (g.models.empty()) continue;
+                          const std::wstring provider_label = subagentProviderLabel(groups, g);
+                          const bool collapsed = snap.collapsed_groups.contains(g.provider_id);
+                          std::vector<std::string> group_rks;
+                          for (const auto& m : g.models) group_rks.push_back(m.provider_id + "/" + m.model_id);
+                          el::ui::Key(pluginFormKeyHash("sub_grp:" + g.provider_id), [&]() {
+                            el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
+                              renderGroupDivider();
+                              el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 10.f, 0.f, 0.f).gapSize(6.f), [&]() {
+                                auto toggleGroup = [draft_st, pid = g.provider_id]() mutable {
+                                  auto d = draft_st.peek();
+                                  if (!d.collapsed_groups.erase(pid)) d.collapsed_groups.insert(pid);
+                                  draft_st.set(std::move(d));
+                                };
+                                auto setGroupModels = [draft_st, group_rks](bool on) mutable {
+                                  auto d = draft_st.peek();
+                                  bool changed = false;
+                                  for (const auto& rk : group_rks) {
+                                    // 全选/全不选只作用于该提供方当前可用且未锁定的模型，默认项与父模型项不参与
+                                    if (rk == d.default_model) continue;
+                                    if (on) changed = d.selected_models.insert(rk).second || changed;
+                                    else changed = (d.selected_models.erase(rk) > 0) || changed;
+                                  }
+                                  if (changed) d.reset_keys.erase("allowed_models");
+                                  draft_st.set(std::move(d));
+                                };
+                                el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center), [&]() {
+                                  el::ui::Key(pluginFormKeyHash("sub_grp_head:" + g.provider_id), [&]() {
+                                    renderHoverSurface(
+                                        el::LayoutKind::Row,
+                                        el::Mod()
+                                            .fixedHeight(28.f)
+                                            .padding(6.f, 0.f)
+                                            .gapSize(2.f)
+                                            .alignItems(el::Align::Center)
+                                            .cursorShape(el::CursorShape::Hand),
+                                        el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
+                                        el::ui::makeActivatableHandler(toggleGroup),
+                                        [&]() {
+                                          renderSubagentText(provider_label, 11.f, 500, el::Tk::kColorTextPlaceholder, 18.f);
+                                          renderDshIcon(collapsed ? DshIcon::ChevronRight : DshIcon::ChevronDown,
+                                                        12.f, pal.text_tertiary);
+                                        },
+                                        pal.bg_active, true);
+                                  });
+                                  el::ui::Box(el::Mod().growWeight(1.f));
+                                  el::ui::Row(el::Mod().alignItems(el::Align::Center), [&]() {
+                                    renderSubagentGhostBtn(ctrl->tr(L"全选", L"Select all"), pal,
+                                                           [setGroupModels]() mutable { setGroupModels(true); });
+                                    el::ui::Box(el::Mod()
+                                                    .fixedWidth(0.5f)
+                                                    .fixedHeight(12.f)
+                                                    .background(pal.border_card));
+                                    renderSubagentGhostBtn(ctrl->tr(L"全不选", L"Deselect all"), pal,
+                                                           [setGroupModels]() mutable { setGroupModels(false); });
+                                  });
+                                });
+                                if (collapsed) return;
+                                for (const auto& m : g.models) {
+                                  const std::string rk = m.provider_id + "/" + m.model_id;
+                                  const bool locked = (rk == snap.default_model);
+                                  const bool checked = locked || snap.selected_models.contains(rk);
+                                  const std::wstring title =
+                                      m.model_id.empty() ? m.display_name : utf::utf8ToWide(m.model_id);
+                                  const std::wstring secondary =
+                                      (!m.display_name.empty() && m.display_name != title) ? m.display_name : std::wstring{};
+                                  renderRow("sub_cand:" + rk, title, secondary, checked, locked, false, manualToggler(rk));
+                                }
+                              });
+                            });
+                          });
+                        }
+
+                        if (!stale_routes.empty()) {
+                          el::ui::Key(pluginFormKeyHash("sub_grp_stale"), [&]() {
+                            el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
+                              renderGroupDivider();
+                              el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 10.f, 0.f, 0.f).gapSize(6.f), [&]() {
+                                renderSubagentText(ctrl->tr(L"已保存但当前不可用", L"Saved but currently unavailable"),
+                                                   11.f, 500, el::Tk::kColorTextPlaceholder, 18.f,
+                                                   el::Mod().padding(6.f, 0.f));
+                                for (const auto& rk : stale_routes) {
+                                  const bool locked = (rk == snap.default_model);
+                                  const bool checked = locked || snap.selected_models.contains(rk);
+                                  renderRow("sub_cand:" + rk, utf::utf8ToWide(rk), L"", checked, locked, true,
+                                            manualToggler(rk));
+                                }
+                              });
+                            });
+                          });
+                        }
+
+                        if (groups.empty() && stale_routes.empty()) {
+                          el::ui::Box(el::Mod().fillMaxWidth().padding(6.f, 6.f, 6.f, 0.f), [&]() {
+                            renderSubagentHint(ctrl->tr(L"当前没有模型提供方公布模型。",
+                                                        L"No model provider currently advertises a model."));
+                          });
+                        }
+                      });
+                    });
+              });
+              if (model_invalid) {
+                renderSubagentHint(ctrl->tr(L"保存前请至少选择一个模型。", L"Select at least one model before saving."), true);
               }
             });
-            if (model_invalid) renderFieldHint(ctrl->tr(L"保存前请至少选择一个模型。", L"Select at least one model before saving."), true);
-          });
-        }
+          }
+        });
       });
     });
   });

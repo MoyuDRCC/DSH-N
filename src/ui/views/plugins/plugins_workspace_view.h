@@ -134,14 +134,14 @@ inline std::vector<PluginWorkspaceGroup> buildPluginWorkspaceGroups(
   if (!bundles.empty()) {
     PluginWorkspaceGroup g;
     g.id = "installed";
-    g.label = ctrl->tr(L"已安装插件", L"Installed plugins");
+    g.label = ctrl->tr(L"已安装", L"Installed");
     for (const auto* p : bundles) g.entries.push_back(makePluginWorkspaceEntry(*p, en, PluginWorkspaceEntryKind::InstalledPackage));
     groups.push_back(std::move(g));
   }
   if (!basics.empty()) {
     PluginWorkspaceGroup g;
     g.id = "builtin";
-    g.label = ctrl->tr(L"内置插件配置", L"Built-in plugin settings");
+    g.label = ctrl->tr(L"内置", L"Built-in");
     for (const auto* p : basics) g.entries.push_back(makePluginWorkspaceEntry(*p, en, PluginWorkspaceEntryKind::BuiltinSetting));
     groups.push_back(std::move(g));
   }
@@ -156,7 +156,7 @@ inline std::vector<PluginWorkspaceGroup> buildPluginWorkspaceGroups(
   if (eligible_exps_count > 0) {
     PluginWorkspaceGroup g;
     g.id = "experimental";
-    g.label = ctrl->tr(L"实验性插件", L"Experimental plugins");
+    g.label = ctrl->tr(L"实验性", L"Experimental");
     g.has_more = true;
     for (const auto* p : pinned_exps) g.entries.push_back(makePluginWorkspaceEntry(*p, en, PluginWorkspaceEntryKind::Experimental));
     groups.push_back(std::move(g));
@@ -222,7 +222,7 @@ inline void renderPluginWorkspaceSidebar(const std::shared_ptr<AppController>& c
     // 搜索框固定在左栏顶部，不随导航分组滚动
     el::ui::Column(el::Mod().fillMaxWidth().padding(14.f, 14.f, 14.f, 10.f), [&]() {
       el::ui::Row(el::Mod().fillMaxWidth().fixedHeight(kPluginWorkspaceSearchHeight)
-                      .background(pal.bg_module_platform).border(pal.border_hairline, 0.5f).radius(10.f)
+                      .border(pal.border_l4, 0.5f).radius(9.f)
                       .padding(7.f, 0.f, 4.f, 0.f).alignItems(el::Align::Center),
                   [&]() {
         el::ui::InputProps ip;
@@ -264,7 +264,7 @@ inline void renderPluginWorkspaceSidebar(const std::shared_ptr<AppController>& c
               el::ui::Row(el::Mod().fillMaxWidth().fixedHeight(24.f).padding(6.f, 0.f).gapSize(4.f)
                               .alignItems(el::Align::Center),
                           [&]() {
-                renderPluginWorkspaceText(group.label, 14.f, 500, el::Tk::kColorTextSecondary,
+                renderPluginWorkspaceText(group.label, 14.f, 400, el::Tk::kColorTextPlaceholder,
                                           el::Mod().growWeight(1.f), true);
                 if (group.has_connector_actions) {
                   el::ui::Row(el::Mod().gapSize(2.f).alignItems(el::Align::Center), [&]() {

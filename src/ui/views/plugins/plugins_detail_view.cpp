@@ -6,6 +6,7 @@
 #include "ui/views/plugins/connector_account_view.h"
 #include "ui/views/plugins/connector_preview_image.h"
 #include "ui/views/plugins/plugin_form_primitives.h"
+#include "ui/views/plugins/plugins_workspace_model.h"
 #include "ui/widgets/form_controls.h"
 
 #include <algorithm>
@@ -245,6 +246,46 @@ void renderPluginComponentsArea(const std::shared_ptr<AppController>& ctrl, cons
   });
 }
 
+// 详情页带行高/等宽选项的文本原语（标题 22/30、描述 14/24、rail 信息 12/20）
+void renderDetailTextView(std::wstring_view text, float size, float line_h, int weight, el::TokenId color_tok,
+                          el::Modifier mod = {}, bool mono = false, bool selectable = false) {
+  const el::TokenId ftok = mono ? el::Tk::kFontMono : el::Tk::kFontBase;
+  el::FontSpec f = el::Tok::font(ftok);
+  f.size = size; f.weight = weight; f.lineHeight = line_h;
+  el::ui::TextProps tp{text, ftok, color_tok};
+  tp.fontSpec = &f; tp.selectable = selectable;
+  el::ui::Text(tp, std::move(mod));
+}
+
+// 详情页「设置 / 概述」分段标签（高 38、14px、选中 500 主色 + 2px 底边）
+void renderPluginDetailTab(std::string_view key, std::wstring_view label, std::string_view active,
+                           el::State<std::string> tab_state, const DshPalette& pal) {
+  const bool selected = (active == key);
+  el::ui::Box(
+      el::Mod().fixedHeight(38.f).cursorShape(el::CursorShape::Hand),
+      el::ui::makeClickHandler([tab_state, k = std::string(key)]() mutable { tab_state.set(k); }),
+      [&]() {
+        el::ui::Column(el::Mod().fillMaxHeight().alignItems(el::Align::Center), [&]() {
+          el::ui::Box(
+              el::Mod().growWeight(1.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+              [&]() {
+                renderDetailTextView(label, 14.f, 20.f, selected ? 500 : 400,
+                                     selected ? el::Tk::kColorTextPrimary : el::Tk::kColorTextSecondary);
+              });
+          el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(2.f).background(selected ? pal.text_primary : el::Color(0u)));
+        });
+      });
+}
+
+// 版本信息 rail 条目：标签在上、值在下
+void renderPluginRailFact(std::wstring_view label, std::wstring_view value, bool mono) {
+  el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
+    renderDetailTextView(label, 12.f, 20.f, 400, el::Tk::kColorTextSecondary);
+    renderDetailTextView(value, 12.f, 20.f, 400, el::Tk::kColorTextPrimary, el::Mod().fillMaxWidth(), mono, true);
+  });
+}
+
+
 }  // namespace
 
 std::wstring formatPluginVersionBadge(std::string_view ver) {
@@ -353,170 +394,245 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
     const std::optional<plugin::ConnectorAccountEntry> connector_account =
         (is_official_connector && p.enabled_intent && conn) ? conn->findAccountForPlugin(p.manifest.id) : std::nullopt;
 
-    el::ui::Column(el::Mod().fillMaxWidth().gapSize(32.f), [&]() {
-      // 1) 顶部面包屑 + 图标/操作行 + 插件标题简介
-      el::ui::Column(el::Mod().fillMaxWidth().gapSize(20.f), [&]() {
-        el::ui::Column(el::Mod().fillMaxWidth().gapSize(28.f), [&]() {
-          el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center), [&]() {
-            renderPluginBreadcrumbBar(crumb_text, pal, [ctrl, route, active_tab, cur]() mutable {
-              if (!cur.return_tab.empty()) {
-                active_tab.set(resolveSafeReturnTab(ctrl, cur.return_tab));
-                route.set({PluginViewRoute::Kind::List, {}, false, {}, {}});
-              } else {
-                route.set({cur.from_more ? PluginViewRoute::Kind::More : PluginViewRoute::Kind::List, {}, false, {}, {}});
-              }
+    const std::string& detail_u8 = en ? (!p.manifest.detail_en.empty() ? p.manifest.detail_en : p.manifest.detail_zh)
+                                      : (!p.manifest.detail_zh.empty() ? p.manifest.detail_zh : p.manifest.detail_en);
+    const bool has_overview = !detail_u8.empty();
+    const bool has_custom_card = (p.manifest.id == "subagent" || p.manifest.id == "web-search" ||
+                                  p.manifest.id == "cot-translation" || p.manifest.id == "computer-use" ||
+                                  p.manifest.id == "timeline" || p.manifest.id == "voice-input" ||
+                                  p.manifest.id == "read-aloud");
+    const bool has_config = !is_official_connector && (has_custom_card || !p.manifest.config_schema.empty());
+    const bool has_preview = hasConnectorPreviewImage(p.manifest.id);
+
+    // 当前内容列宽：hero 双列与主栏/rail 布局随宽度自适应，窄宽时退化为单列
+    const float right_pane_w = std::max(1.f, resolveCenterPaneWidth(ctrl) - kPluginWorkspaceSidebarWidth - 0.5f);
+    const float hpad = right_pane_w < 560.f ? 20.f : kPluginWorkspaceDetailPaddingX;
+    const float content_w = std::min(kPluginWorkspaceContentMaxWidth, std::max(120.f, right_pane_w - 2.f * hpad));
+
+    auto detail_tab = el::ui::UseState(std::string("settings"));
+    const std::string tab_key = detail_tab.get();
+    const bool show_tabs = !is_builtin_config && has_overview;
+    const bool overview_active = show_tabs && tab_key == "overview";
+
+    auto renderActions = [&]() {
+      if (!show_uninstall_btn && !show_enable_switch) return;
+      el::ui::Row(el::Mod().fillMaxWidth().gapSize(10.f).alignItems(el::Align::Center), [&]() {
+        if (show_uninstall_btn) {
+          el::ui::Key(pluginFormKeyHash("detail:uninstall_btn"), [&]() {
+            renderHoverSurface(
+                el::LayoutKind::Row,
+                el::Mod().fixedHeight(36.f).padding(12.f, 0.f).gapSize(6.f).opacity(connector_busy ? 0.45f : 1.f)
+                    .alignItems(el::Align::Center).cursorShape(connector_busy ? el::CursorShape::NotAllowed : el::CursorShape::Hand),
+                el::Color(0u), connector_busy ? el::Color(0u) : pal.hover_danger, 9.f, pal.danger.withAlpha(0.55f), 0.5f,
+                connector_busy ? el::EventFn{} : el::EventFn([confirm_uninstall_id, pid = p.manifest.id](el::Event& ev) mutable {
+                  if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+                    confirm_uninstall_id.set(pid); ev.stop(); return true;
+                  }
+                  return false;
+                }),
+                [&]() {
+                  renderDshIcon(DshIcon::Trash, 13.f, pal.danger);
+                  renderDetailTextView(ctrl->tr(L"卸载", L"Uninstall"), 13.f, 20.f, 500, el::Tk::kColorDanger);
+                },
+                el::Color(0u), false, connector_busy);
+          });
+        }
+        if (show_enable_switch) {
+          el::ui::Key(pluginFormKeyHash("detail:enable_sw"), [&]() {
+            el::ui::Row(el::Mod().fixedHeight(36.f).alignItems(el::Align::Center), [&]() {
+              renderMonochromeSwitch(pal, p.enabled_intent, connector_busy,
+                                     [ctrl, conn, is_official_connector, pid = p.manifest.id](bool next_on) {
+                                       if (is_official_connector) {
+                                         if (conn) conn->setOfficialConnectorEnabledAsync(pid, next_on, true);
+                                       } else {
+                                         ctrl->setPluginEnabledUi(pid, next_on);
+                                       }
+                                     });
             });
           });
+        }
+      });
+    };
 
-          el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center).gapSize(12.f), [&]() {
-            renderPluginArtworkTile(p.manifest.id, p.manifest.icon, pal, 48.f, 36.f, 16.f);
-            el::ui::Box(el::Mod().growWeight(1.f));
-            if (show_uninstall_btn) {
-              el::ui::Key(pluginFormKeyHash("detail:uninstall_btn"), [&]() {
-                renderHoverSurface(
-                    el::LayoutKind::Row,
-                    el::Mod().fixedHeight(30.f).padding(10.f, 0.f).gapSize(5.f).opacity(connector_busy ? 0.45f : 1.f)
-                        .alignItems(el::Align::Center).cursorShape(connector_busy ? el::CursorShape::NotAllowed : el::CursorShape::Hand),
-                    el::Color(0u), connector_busy ? el::Color(0u) : pal.hover_danger, 8.f, pal.danger.withAlpha(0.55f), 1.f,
-                    connector_busy ? el::EventFn{} : el::EventFn([confirm_uninstall_id, pid = p.manifest.id](el::Event& ev) mutable {
-                      if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                        confirm_uninstall_id.set(pid); ev.stop(); return true;
-                      }
-                      return false;
-                    }),
-                    [&]() {
-                      renderDshIcon(DshIcon::Trash, 13.f, pal.danger);
-                      renderPluginDetailText(ctrl->tr(L"卸载", L"Uninstall"), 12.5f, 500, el::Tk::kColorDanger);
-                    },
-                    el::Color(0u), false, connector_busy);
-              });
-            }
-            if (show_enable_switch) {
-              el::ui::Key(pluginFormKeyHash("detail:enable_sw"), [&]() {
-                renderMonochromeSwitch(pal, p.enabled_intent, connector_busy,
-                                       [ctrl, conn, is_official_connector, pid = p.manifest.id](bool next_on) {
-                                         if (is_official_connector) {
-                                           if (conn) conn->setOfficialConnectorEnabledAsync(pid, next_on, true);
-                                         } else {
-                                           ctrl->setPluginEnabledUi(pid, next_on);
-                                         }
-                                       });
-              });
-            }
-          });
+    auto renderIdentityBody = [&]() {
+      el::ui::Box(el::Mod().fixedWidth(48.f).fixedHeight(48.f).background(pal.bg_elevated).radius(12.f), [&]() {
+        renderPluginArtworkTile(p.manifest.id, p.manifest.icon, pal, 48.f, 36.f, 12.f);
+      });
+      el::ui::Row(el::Mod().fillMaxWidth().padding(0.f, 6.f, 0.f, 0.f).gapSize(8.f).alignItems(el::Align::Center)
+                      .wrapItems(true),
+                  [&]() {
+        renderDetailTextView(title, 22.f, 30.f, 500, el::Tk::kColorTextPrimary);
+        if (!is_builtin_config) {
+          if (const std::wstring vt = formatPluginVersionBadge(p.manifest.version); !vt.empty()) {
+            renderPluginStatusTag(vt, PluginTagTone::Neutral, pal);
+          }
+          if (p.manifest.experimental) renderPluginStatusTag(ctrl->tr(L"实验性", L"Experimental"), PluginTagTone::Info, pal);
+          if (connector_account.has_value()) renderConnectorAccountBadge(*connector_account, en, pal);
+        }
+        if (p.state == plugin::PluginState::Failed) renderPluginStatusTag(ctrl->tr(L"异常", L"Problem"), PluginTagTone::Danger, pal);
+        else if (p.state == plugin::PluginState::BlockedByDependency) renderPluginStatusTag(ctrl->tr(L"未运行", L"Not running"), PluginTagTone::Danger, pal);
+      });
+      if (!is_builtin_config) {
+        const std::string& pkg_id = !p.manifest.package_name.empty() ? p.manifest.package_name : p.manifest.id;
+        renderDetailTextView(utf::utf8ToWide(pkg_id), 12.f, 18.f, 400, el::Tk::kColorTextPlaceholder, {}, true, true);
+      }
+      if (!desc.empty()) {
+        renderDetailTextView(desc, 14.f, 24.f, 400, el::Tk::kColorTextSecondary,
+                             el::Mod().fillMaxWidth().padding(0.f, 2.f, 0.f, 6.f));
+      }
+      if (!p.last_error.empty()) {
+        el::ui::Row(el::Mod().fillMaxWidth().background(pal.hover_danger).radius(8.f).padding(12.f, 8.f)
+                        .gapSize(10.f).alignItems(el::Align::Center), [&]() {
+          renderDetailTextView(std::wstring(ctrl->tr(L"原因：", L"Reason: ")) + utf::utf8ToWide(p.last_error),
+                               12.f, 18.f, 400, el::Tk::kColorDanger, el::Mod().growWeight(1.f), true);
+          if (p.state == plugin::PluginState::Failed && p.manifest.source == plugin::PluginSource::Bundle) {
+            emitPluginDetailBtn(ctrl->tr(L"重启插件", L"Restart"), [ctrl, pid = p.manifest.id]() { ctrl->restartPluginUi(pid); },
+                                el::ui::ButtonType::Primary, el::ControlSize::Sm);
+          }
         });
+      }
+      renderActions();
+    };
 
-        el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
-          el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center).wrapItems(true), [&]() {
-            renderPluginDetailText(title, 20.f, 500, el::Tk::kColorTextPrimary);
-            if (!is_builtin_config) {
-              if (const std::wstring vt = formatPluginVersionBadge(p.manifest.version); !vt.empty()) {
-                renderPluginStatusTag(vt, PluginTagTone::Neutral, pal);
-              }
-              if (p.manifest.experimental) renderPluginStatusTag(ctrl->tr(L"实验性", L"Experimental"), PluginTagTone::Info, pal);
-              if (connector_account.has_value()) renderConnectorAccountBadge(*connector_account, en, pal);
-            }
-            if (p.state == plugin::PluginState::Failed) renderPluginStatusTag(ctrl->tr(L"异常", L"Problem"), PluginTagTone::Danger, pal);
-            else if (p.state == plugin::PluginState::BlockedByDependency) renderPluginStatusTag(ctrl->tr(L"未运行", L"Not running"), PluginTagTone::Danger, pal);
-          });
-          if (!is_builtin_config) {
-            const std::string& pkg_id = !p.manifest.package_name.empty() ? p.manifest.package_name : p.manifest.id;
-            renderPluginDetailText(utf::utf8ToWide(pkg_id), 12.f, 400, el::Tk::kColorTextPlaceholder, {}, true, false, true);
-          }
-          if (!desc.empty()) renderPluginDetailText(desc, 14.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth());
-          if (!p.last_error.empty()) {
-            el::ui::Row(el::Mod().fillMaxWidth().background(pal.hover_danger).radius(8.f).padding(12.f, 8.f)
-                            .gapSize(10.f).alignItems(el::Align::Center), [&]() {
-              renderPluginDetailText(std::wstring(ctrl->tr(L"原因：", L"Reason: ")) + utf::utf8ToWide(p.last_error),
-                                     12.f, 400, el::Tk::kColorDanger, el::Mod().growWeight(1.f), true);
-              if (p.state == plugin::PluginState::Failed && p.manifest.source == plugin::PluginSource::Bundle) {
-                emitPluginDetailBtn(ctrl->tr(L"重启插件", L"Restart"), [ctrl, pid = p.manifest.id]() { ctrl->restartPluginUi(pid); },
-                                    el::ui::ButtonType::Primary, el::ControlSize::Sm);
-              }
-            });
-          }
+    auto renderPreview = [&]() {
+      if (!has_preview) return;
+      el::ui::Key(pluginFormKeyHash("detail:preview_banner"), [&]() {
+        renderConnectorPreviewImage(p.manifest.id, en, pal, 0.f);
+      });
+    };
+
+    auto renderConfig = [&]() {
+      if (!has_config) return;
+      el::ui::Key(pluginFormKeyHash("detail:config_card"), [&]() {
+        el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
+          if (!is_builtin_config) renderPluginDetailSectionTitle(ctrl->tr(L"配置", L"Configuration"));
+          if (!renderBuiltinPluginCustomConfigCard(ctrl, p, pal)) renderStagedPluginSchemaForm(ctrl, p, pal);
         });
       });
+    };
 
-      // 2) 2× 功能预览图与文字详情卡片
-      const bool is_cua = (p.manifest.id == "computer-use");
-      const std::string& detail_u8 = en ? (!p.manifest.detail_en.empty() ? p.manifest.detail_en : p.manifest.detail_zh)
-                                        : (!p.manifest.detail_zh.empty() ? p.manifest.detail_zh : p.manifest.detail_en);
-      const bool has_custom_card = (p.manifest.id == "subagent" || p.manifest.id == "web-search" ||
-                                    p.manifest.id == "cot-translation" || p.manifest.id == "computer-use" ||
-                                    p.manifest.id == "timeline" || p.manifest.id == "voice-input" ||
-                                    p.manifest.id == "read-aloud");
-      auto renderPreview = [&]() {
-        if (hasConnectorPreviewImage(p.manifest.id)) {
-          el::ui::Key(pluginFormKeyHash("detail:preview_banner"), [&]() {
-            renderConnectorPreviewImage(p.manifest.id, en, pal, is_cua ? 0.f : 640.f);
-          });
+    el::ui::Column(el::Mod().fillMaxWidth().gapSize(28.f), [&]() {
+      renderPluginBreadcrumbBar(crumb_text, pal, [ctrl, route, active_tab, cur]() mutable {
+        if (!cur.return_tab.empty()) {
+          active_tab.set(resolveSafeReturnTab(ctrl, cur.return_tab));
+          route.set({PluginViewRoute::Kind::List, {}, false, {}, {}});
+        } else {
+          route.set({cur.from_more ? PluginViewRoute::Kind::More : PluginViewRoute::Kind::List, {}, false, {}, {}});
         }
-      };
-      auto renderConfig = [&]() {
-        if (!is_official_connector && (has_custom_card || !p.manifest.config_schema.empty())) {
-          el::ui::Key(pluginFormKeyHash("detail:config_card"), [&]() {
-            el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
-              if (!is_builtin_config) renderPluginDetailSectionTitle(ctrl->tr(L"配置", L"Configuration"));
-              if (!renderBuiltinPluginCustomConfigCard(ctrl, p, pal)) renderStagedPluginSchemaForm(ctrl, p, pal);
-            });
-          });
-        }
-      };
-      if (is_cua) {
-        // ComputerUseSettings 的预览图下边距为 24px，后面紧跟权限面板
+      });
+
+      // 1) hero：左侧身份（图标/标题/描述/操作）+ 右侧 16:9 预览；窄宽时上下堆叠
+      if (has_preview && content_w >= 740.f) {
+        el::ui::Row(el::Mod().fillMaxWidth().gapSize(64.f).alignItems(el::Align::Start), [&]() {
+          el::ui::Column(el::Mod().growWeight(0.9f), [&]() { renderIdentityBody(); });
+          el::ui::Column(el::Mod().growWeight(1.6f), [&]() { renderPreview(); });
+        });
+      } else if (has_preview) {
         el::ui::Column(el::Mod().fillMaxWidth().gapSize(24.f), [&]() {
+          el::ui::Column(el::Mod().fillMaxWidth(), [&]() { renderIdentityBody(); });
           renderPreview();
-          renderConfig();
         });
       } else {
-        renderPreview();
-        if (!detail_u8.empty()) {
-          el::ui::Key(pluginFormKeyHash("detail:markdown"), [&]() { renderPluginMarkdownDetailCard(ctrl, pal, detail_u8, !is_builtin_config); });
-        }
-        // 3) 官方连接器账号管理区块（仅启用态展示）
-        if (connector_account.has_value()) {
-          el::ui::Key(pluginFormKeyHash("detail:connector_account"), [&]() { renderConnectorAccountSection(ctrl, conn, *connector_account, pal); });
-        }
-        // 4) 配置区：专属配置卡片或暂存式 Schema 表单
-        renderConfig();
+        el::ui::Column(el::Mod().fillMaxWidth(), [&]() { renderIdentityBody(); });
       }
 
-      // 辅助模型任务覆盖行：与插件配置草稿完全独立，内置配置页也展示（在 builtin 提前 return 之前）。
-      renderPluginAuxiliarySection(ctrl, p, pal);
+      // 2) 分段标签：设置（配置/组件）与概述（Markdown 详细介绍）
+      if (show_tabs) {
+        el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
+          el::ui::Row(el::Mod().fillMaxWidth().gapSize(28.f).alignItems(el::Align::Center), [&]() {
+            renderPluginDetailTab("settings", ctrl->tr(L"设置", L"Settings"), tab_key, detail_tab, pal);
+            renderPluginDetailTab("overview", ctrl->tr(L"概述", L"Overview"), tab_key, detail_tab, pal);
+          });
+          el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_card));
+        });
+      }
 
-      // React 座位：插件详情操作/徽标/分区/行配置/包激活与包配置槽位（无条目时不占位）
-      ctrl->uiPluginHost().renderSeat(
-          pal,
-          "plugins.detail.actions,plugins.detail.badge,plugins.detail.section,plugins.row.config,plugins.section.detail,plugins.bundle.activation,plugins.bundle.config",
-          32.f);
-      if (is_builtin_config) return;
+      // 3) 内置插件配置页保持单页：详细介绍（如有）→ 配置 → 辅助模型 → 座位，不展示组件与版本 rail
+      if (is_builtin_config) {
+        el::ui::Column(el::Mod().fillMaxWidth().gapSize(24.f), [&]() {
+          if (has_overview) {
+            el::ui::Key(pluginFormKeyHash("detail:markdown"), [&]() {
+              renderPluginMarkdownDetailCard(ctrl, pal, detail_u8, false);
+            });
+          }
+          renderConfig();
+          renderPluginAuxiliarySection(ctrl, p, pal);
+          ctrl->uiPluginHost().renderSeat(
+              pal,
+              "plugins.detail.actions,plugins.detail.badge,plugins.detail.section,plugins.row.config,plugins.section.detail,plugins.bundle.activation,plugins.bundle.config",
+              32.f);
+        });
+        return;
+      }
 
-      // 5) 组件列表区（统一汇总统计、合并筛选框、未启用只读预览、子组件配置入口）
-      renderPluginComponentsArea(ctrl, p, pal, cur, route);
+      auto renderSettingsBody = [&]() {
+        el::ui::Column(el::Mod().fillMaxWidth().gapSize(24.f), [&]() {
+          renderConfig();
+          if (connector_account.has_value()) {
+            el::ui::Key(pluginFormKeyHash("detail:connector_account"), [&]() {
+              renderConnectorAccountSection(ctrl, conn, *connector_account, pal);
+            });
+          }
+          renderPluginAuxiliarySection(ctrl, p, pal);
+          ctrl->uiPluginHost().renderSeat(
+              pal,
+              "plugins.detail.actions,plugins.detail.badge,plugins.detail.section,plugins.row.config,plugins.section.detail,plugins.bundle.activation,plugins.bundle.config",
+              32.f);
+          renderPluginComponentsArea(ctrl, p, pal, cur, route);
+        });
+      };
 
-      // 6) 来源信息区
-      el::ui::Key(pluginFormKeyHash("detail:facts"), [&]() {
-        el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
-          renderPluginDetailSectionTitle(ctrl->tr(L"来源信息", L"Source"));
-          el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
+      auto renderRail = [&]() {
+        el::ui::Column(el::Mod().fillMaxWidth().gapSize(20.f), [&]() {
+          renderDetailTextView(ctrl->tr(L"版本信息", L"Version information"), 15.f, 22.f, 500,
+                               el::Tk::kColorTextPrimary);
+          el::ui::Column(el::Mod().fillMaxWidth().gapSize(20.f), [&]() {
+            if (!p.manifest.version.empty()) {
+              renderPluginRailFact(ctrl->tr(L"当前版本", L"Version"), utf::utf8ToWide(p.manifest.version), false);
+            }
             const std::wstring src_val = (p.manifest.source == plugin::PluginSource::Builtin)
                                              ? std::wstring(ctrl->tr(L"内置", L"Built-in")) : p.bundle_dir.wstring();
-            const bool has_ver = !p.manifest.version.empty();
-            const bool has_author = !p.manifest.author.empty();
-            const bool has_deps = !p.manifest.depends_on.empty();
-            renderPluginFactRow(ctrl->tr(L"代码来源", L"Source"), src_val,
-                                p.manifest.source == plugin::PluginSource::Bundle, pal, has_ver || has_author || has_deps);
-            if (has_ver) renderPluginFactRow(ctrl->tr(L"当前版本", L"Version"), utf::utf8ToWide(p.manifest.version), false, pal, has_author || has_deps);
-            if (has_author) renderPluginFactRow(ctrl->tr(L"作者", L"Author"), utf::utf8ToWide(p.manifest.author), false, pal, has_deps);
-            if (has_deps) {
+            renderPluginRailFact(ctrl->tr(L"代码来源", L"Source"), src_val,
+                                 p.manifest.source == plugin::PluginSource::Bundle);
+            const std::string& pkg_id = !p.manifest.package_name.empty() ? p.manifest.package_name : p.manifest.id;
+            renderPluginRailFact(ctrl->tr(L"包名", L"Package name"), utf::utf8ToWide(pkg_id), true);
+            if (!p.manifest.author.empty()) {
+              renderPluginRailFact(ctrl->tr(L"作者", L"Author"), utf::utf8ToWide(p.manifest.author), false);
+            }
+            if (!p.manifest.depends_on.empty()) {
               std::string joined;
-              for (size_t i = 0; i < p.manifest.depends_on.size(); ++i) { if (i > 0) joined += ", "; joined += p.manifest.depends_on[i]; }
-              renderPluginFactRow(ctrl->tr(L"前置依赖", L"Dependencies"), utf::utf8ToWide(joined), true, pal, false);
+              for (size_t i = 0; i < p.manifest.depends_on.size(); ++i) {
+                if (i > 0) joined += ", ";
+                joined += p.manifest.depends_on[i];
+              }
+              renderPluginRailFact(ctrl->tr(L"前置依赖", L"Dependencies"), utf::utf8ToWide(joined), true);
             }
           });
         });
-      });
+      };
+
+      auto renderMain = [&]() {
+        if (overview_active) {
+          el::ui::Key(pluginFormKeyHash("detail:markdown"), [&]() {
+            renderPluginMarkdownDetailCard(ctrl, pal, detail_u8, false);
+          });
+          return;
+        }
+        renderSettingsBody();
+      };
+
+      // 4) 内容两栏：主栏 + 260px 版本信息 rail；窄宽时 rail 落到主栏下方
+      if (content_w < 740.f) {
+        el::ui::Column(el::Mod().fillMaxWidth().gapSize(32.f), [&]() {
+          el::ui::Column(el::Mod().fillMaxWidth(), [&]() { renderMain(); });
+          el::ui::Column(el::Mod().fillMaxWidth(), [&]() { renderRail(); });
+        });
+      } else {
+        el::ui::Row(el::Mod().fillMaxWidth().gapSize(64.f).alignItems(el::Align::Start), [&]() {
+          el::ui::Column(el::Mod().growWeight(1.f), [&]() { renderMain(); });
+          el::ui::Column(el::Mod().fixedWidth(260.f), [&]() { renderRail(); });
+        });
+      }
     });
   });
 }

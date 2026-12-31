@@ -723,32 +723,24 @@ private:
 
 constexpr const char* kAutoReviewDetailZh = R"MD(## 功能说明
 
-启用本插件后，会话访问模式选择器将新增 **自动（Auto）** 模式（插件页显示为“自动”）：
+启用本插件后，会话访问模式选择器将新增 **自动** 模式，由模型在操作执行前自动判断是否危险。
 
-- **按回复合并审查**：同一条助手回复中的所有工具调用共用一次裁决；`run_code` 连同程序整体作为一个调用审查，程序内的 `tools.*` 调用由这次审查覆盖。
-- **安全调用跳过**：在「安全调用无需审查」开启时，若整条回复的调用都是只读工具，或目标全部在工作区可写范围内的 `write`/`edit`/`apply_patch`（不含删除）/`str_replace_editor`（非 `view` 写入），则跳过审查直接执行；删除补丁、带 `sandbox_permissions`、远端 SSH 写入、参数无法解析和其他工具仍需审查。
-- **整批执行或整批不执行**：只要一个调用被拒，整批都不执行；被拒调用返回 `AUTO_REVIEW_DENIED`，同批其余调用返回 `AUTO_REVIEW_STOPPED`。
-- **失败时询问一次**：审查模型不可用、连接异常或输出不合法时，临时故障先按提供方的重试策略重试；输出不合法时先纠错重试一次（无效回答只重试一次），仍失败时整批只询问一次；用户拒绝返回 `AUTO_REVIEW_USER_REJECTED`，无人可问返回 `AUTO_REVIEW_FAILED`。
-- **压缩后保留可信指令**：主会话压缩时，审查模型会把可信用户指令摘要为 `plugin:auto-review/compaction` 记录，后续审查将其作为固定可信前缀保留。
-- **严格策略**：审查模型 id 包含 `deepseek`（忽略大小写）时使用更严格的安全判断规则。
-- **安全兜底**：插件未加载或运行时停用时，选择 Auto 的会话调用会以 `AUTO_PRESET_UNAVAILABLE` 拒绝，绝不以未审查的完全访问执行。
+- **安全调用跳过**：开启「安全调用无需审查」后，只读操作以及工作区内的文件编辑等安全调用会直接执行，其余操作交给模型审查。
+- **整批裁决**：同一条助手回复中的多个操作共用一次裁决；只要有一项被判断为危险，整批都不会执行。
+- **失败时询问**：审查模型不可用或无法给出有效判断时，会向你确认一次，由你决定是否继续。
 
-在插件页面的配置中可以关闭「安全调用无需审查」（`safeCalls=false`）以审查每一条含工具调用的回复。
+在插件页面的配置中可以关闭「安全调用无需审查」，让每一条包含操作的回复都经过审查。
 )MD";
 
 constexpr const char* kAutoReviewDetailEn = R"MD(## Overview
 
-Enabling this plugin adds the **Auto** access mode to the session permission selector (shown as "Auto" on the plugin page):
+Enabling this plugin adds the **Auto** access mode to the session permission selector, where a model judges whether the agent’s actions are dangerous before they run.
 
-- **One review per response**: all tool calls of an assistant response share one decision; `run_code` is reviewed as one call with its program and covers the inner `tools.*` calls.
-- **Safe calls skip review**: with "Allow safe calls without review" on, a response runs without review when every call is read-only, or its targets are `write`/`edit`/`apply_patch` (without deletions)/`str_replace_editor` (non-`view` writes) inside the workspace-write range; deletion patches, `sandbox_permissions`, remote SSH writes, unparseable arguments and other tools are still reviewed.
-- **All or nothing**: if the reviewer denies any call, none run; denied calls return `AUTO_REVIEW_DENIED`, the others return `AUTO_REVIEW_STOPPED`.
-- **Ask once on failure**: transient reviewer failures are first retried under the provider's retry policy; an invalid answer is retried once with correction (only one invalid-answer retry); if it still fails, the response is asked about once; a user rejection returns `AUTO_REVIEW_USER_REJECTED`, and with nobody to ask `AUTO_REVIEW_FAILED`.
-- **Trusted instructions survive compaction**: when the main session compacts, the reviewer summarizes trusted user instructions into a `plugin:auto-review/compaction` record and keeps that summary as a fixed trusted prefix for later reviews.
-- **Strict rules**: review models whose id contains `deepseek` (case-insensitive) use strict judging rules.
-- **Safety fallback**: without the loaded integration, calls of an Auto session are refused with `AUTO_PRESET_UNAVAILABLE` rather than running unreviewed with Full access.
+- **Safe calls skip review**: with "Allow safe calls without review" on, safe calls such as reading files or editing files inside the workspace run directly, while other actions go to the reviewer.
+- **One decision per response**: all tool calls in an assistant response share one review; if any call is judged dangerous, none of them run.
+- **Ask on failure**: if the reviewer is unavailable or cannot reach a valid decision, you are asked once whether to continue.
 
-Turn off "Allow safe calls without review" (`safeCalls=false`) in the plugin settings to review every response with tool calls.
+Turn off "Allow safe calls without review" in the plugin settings to review every response with tool calls.
 )MD";
 
 }  // namespace
@@ -757,10 +749,10 @@ void registerAutoReviewPlugin(PluginManager& mgr) {
   PluginManifest m;
   m.id = "auto-review";
   m.package_name = "@deepseek-ai/dsh-experimental-auto-review";
-  m.name_zh = "自动";
-  m.name_en = "Auto";
-  m.desc_zh = "无沙箱运行，操作执行前由模型自动判断是否危险。";
-  m.desc_en = "Automatically judge whether the agent’s actions are dangerous before they run, without a sandbox.";
+  m.name_zh = "自动权限模式";
+  m.name_en = "Auto permission mode";
+  m.desc_zh = "提供自动模式，在操作执行前由模型自动判断是否危险。";
+  m.desc_en = "Adds Auto mode, which uses a model to automatically judge whether the agent’s actions are dangerous before they run.";
   m.detail_zh = kAutoReviewDetailZh;
   m.detail_en = kAutoReviewDetailEn;
   m.icon = "shield";
