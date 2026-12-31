@@ -15,7 +15,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
 [![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.4.1--alpha.1-4D6BFE?style=flat-square)](src/compat)
 [![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
-[![CTest](https://img.shields.io/badge/CTest-25%20Suites-brightgreen?style=flat-square)](tests/CMakeLists.txt)
+[![CTest](https://img.shields.io/badge/CTest-22%20Suites-brightgreen?style=flat-square)](tests/CMakeLists.txt)
 
 [核心特性](#features) · [性能与体积实测](#benchmarks) · [界面展示](#screenshots) · [插件系统与原版差异](#plugin-differences) · [官方连接器与 MCP](#connectors) · [架构设计](#architecture) · [构建与使用](#quickstart)
 
@@ -299,7 +299,7 @@ DSH-N/
 │   └── app_desktop/    # 原生桌面端入口（dsh_desktop）
 ├── sdk/dsh_plugin_sdk/ # C++20 外部原生插件极简头文件 SDK（Stdio NDJSON JSON-RPC 2.0）
 ├── res/                # 品牌图标、7 大连接器矢量 SVG、2× 中英文预览图与内嵌 SKILL.md
-├── tests/              # 25 组模块化 CTest 自动化测试（base/compat/llm/agent/plugin/ui/perf）与性能基准
+├── tests/              # 22 组模块化 CTest 自动化测试（base/compat/llm/agent/plugin/ui/perf）与性能基准；3 组 CUA 桌面测试仅构建、不注册进 CTest
 ├── docs/screenshots/   # 项目展示截图
 ├── cmake/              # CMake 构建选项与三方依赖装配
 └── tools/              # 资源同步脚本与 Windows NSIS/ZIP 打包脚本
@@ -328,7 +328,7 @@ cd DSH-N
 cmake --preset win-x64-release
 cmake --build --preset win-x64-release
 
-# 2) 运行全部 25 组 CTest 回归测试（含 CUA 授权/PTC 桥接、cordis.patch.yml 与 MCP OAuth 2.1 状态机单测）
+# 2) 运行全部 22 组 CTest 回归测试（cordis.patch.yml 与 MCP OAuth 2.1 状态机等；会操作真实桌面窗口的 CUA 测试不注册进 CTest）
 ctest --preset win-x64-release
 
 # 3) 运行核心与 UI 热路径性能基准

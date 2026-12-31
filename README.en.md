@@ -15,7 +15,7 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
 [![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.4.1--alpha.1-4D6BFE?style=flat-square)](src/compat)
 [![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
-[![CTest](https://img.shields.io/badge/CTest-25%20Suites-brightgreen?style=flat-square)](tests/CMakeLists.txt)
+[![CTest](https://img.shields.io/badge/CTest-22%20Suites-brightgreen?style=flat-square)](tests/CMakeLists.txt)
 
 [Features](#features) · [Benchmarks](#benchmarks) · [Screenshots](#screenshots) · [Plugin System vs DSH](#plugin-differences) · [Connectors & MCP](#connectors) · [Architecture](#architecture) · [Quick Start](#quickstart)
 
@@ -299,7 +299,7 @@ cd DSH-N
 cmake --preset win-x64-release
 cmake --build --preset win-x64-release
 
-# 2) Run all 25 modular CTest regression suites (base/compat/llm/agent/plugin/ui/perf, including CUA, cordis.patch.yml & MCP OAuth 2.1)
+# 2) Run all 22 modular CTest regression suites (cordis.patch.yml & MCP OAuth 2.1, etc.; CUA desktop tests are built but excluded from CTest)
 ctest --preset win-x64-release
 
 # 3) Run core & UI hot-path benchmarks
