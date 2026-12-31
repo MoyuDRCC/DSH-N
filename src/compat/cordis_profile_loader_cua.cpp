@@ -309,6 +309,23 @@ void ConfigMapper::applyModelSelection(const OJson& obj, const ConfigSource& src
       } else {
         invalidValue(src, rid + ".defaultModel", "expected a mapping or null");
       }
+    } else if (k == "allowParentModel") {
+      const bool explicit_null =
+          v.is_null() || (v.is_string() && (v.get_ref<const std::string&>().empty() ||
+                                           v.get_ref<const std::string&>() == "null" ||
+                                           v.get_ref<const std::string&>() == "~"));
+      if (explicit_null) {
+        // null 视为缺省：移除已写入的配置键，但仍按 key 记录来源
+        pcfg.erase("allow_parent_model");
+        std::erase_if(sources_, [&](const ConfigSource& s) { return s.key == rid + "." + k; });
+        put(rid + "." + k);
+      } else if (const auto b = asBool(v); b.has_value()) {
+        // 仅 YAML 显式设置布尔值时才写入 JSON config，缺键保持旧配置语义
+        pcfg["allow_parent_model"] = *b;
+        put(rid + "." + k);
+      } else {
+        invalidValue(src, rid + ".allowParentModel", "expected a boolean or null");
+      }
     } else {
       unknownField(src, rid + "." + k);
     }

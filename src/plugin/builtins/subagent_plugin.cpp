@@ -7,11 +7,52 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace dsh::plugin {
 
 void updateMountedSubagentConfig(const SubagentMountConfig& cfg);
+
+SubagentModelRouteAuthorization collectAuthorizedSubagentRoutes(const SubagentMountConfig& cfg,
+                                                                 std::string_view parent_provider,
+                                                                 std::string_view parent_model) {
+  SubagentModelRouteAuthorization out;
+  if (!cfg.allow_model_selection) return out;
+  auto add = [&out](std::string route) {
+    if (route.empty()) return;
+    if (std::find(out.routes.begin(), out.routes.end(), route) == out.routes.end()) {
+      out.routes.push_back(std::move(route));
+    }
+  };
+  // 手动授权列表始终生效，重复项按首次出现去重
+  for (const auto& route : cfg.allowed_models) add(route);
+  if (!cfg.allow_parent_model.has_value()) {
+    // 旧配置只认显式列表，空白名单 fail-closed
+    if (out.routes.empty()) {
+      out.error =
+          "INVALID_MODEL_SELECTION_SETTINGS: Enabled subagent model selection requires at least one allowed model.";
+    }
+    return out;
+  }
+  // 新语义：显式设置后默认模型始终获授权；allow_parent_model 为 true 或未设置默认模型时追加父路由
+  add(cfg.default_model);
+  if (!parent_provider.empty() && !parent_model.empty() &&
+      (*cfg.allow_parent_model || cfg.default_model.empty())) {
+    add(std::string(parent_provider) + "/" + std::string(parent_model));
+  }
+  if (out.routes.empty()) {
+    out.error = "INVALID_MODEL_SELECTION_SETTINGS: Enabled subagent model selection has no authorized model route.";
+  }
+  return out;
+}
+
+bool isSubagentRouteAuthorized(const SubagentModelRouteAuthorization& auth,
+                               std::string_view provider, std::string_view model) {
+  if (provider.empty() || model.empty()) return false;
+  const std::string combined = std::string(provider) + "/" + std::string(model);
+  return std::find(auth.routes.begin(), auth.routes.end(), combined) != auth.routes.end();
+}
 
 namespace {
 
@@ -47,6 +88,10 @@ SubagentMountConfig parseSubagentConfig(const nlohmann::json& raw) {
         if (!p.empty() && !m.empty()) cfg.allowed_models.push_back(p + "/" + m);
       }
     }
+  }
+  // 仅显式布尔值生效；缺键或 null 均保持旧语义
+  if (raw.is_object() && raw.contains("allow_parent_model") && raw["allow_parent_model"].is_boolean()) {
+    cfg.allow_parent_model = raw["allow_parent_model"].get<bool>();
   }
   if (raw.is_object() && raw.contains("allowed_agent_presets") && raw["allowed_agent_presets"].is_array()) {
     for (const auto& item : raw["allowed_agent_presets"]) {
@@ -121,11 +166,6 @@ public:
     if (!providers) return {"(no LLM providers)", false};
 
     const SubagentMountConfig cfg = cfg_ ? cfg_->get() : SubagentMountConfig{};
-    // 开启模型选择白名单时必须 fail-closed：空白名单拒绝放行
-    if (cfg.allow_model_selection && cfg.allowed_models.empty()) {
-      return {"INVALID_MODEL_SELECTION_SETTINGS: Enabled subagent model selection requires at least one allowed model.",
-              true};
-    }
 
     std::string parent_prov;
     std::string parent_mod;
@@ -136,11 +176,16 @@ public:
       }
     }
 
+    // 与 spawn 共用同一授权规则；配置无效或没有任何授权路由时 fail-closed
+    SubagentModelRouteAuthorization auth;
+    if (cfg.allow_model_selection) {
+      auth = collectAuthorizedSubagentRoutes(cfg, parent_prov, parent_mod);
+      if (!auth.error.empty()) return {auth.error, true};
+    }
+
     auto isRouteAllowed = [&](std::string_view prov_id, std::string_view mod_id) -> bool {
       if (cfg.allow_model_selection) {
-        const std::string combined = std::string(prov_id) + "/" + std::string(mod_id);
-        return std::find(cfg.allowed_models.begin(), cfg.allowed_models.end(), combined) !=
-               cfg.allowed_models.end();
+        return isSubagentRouteAuthorized(auth, prov_id, mod_id);
       }
       // 未开启白名单时仅允许当前父会话路由
       return !parent_prov.empty() && !parent_mod.empty() &&
@@ -174,7 +219,7 @@ public:
         bool any_allowed = false;
         if (cfg.allow_model_selection) {
           const std::string prefix = p.id + "/";
-          for (const auto& entry : cfg.allowed_models) {
+          for (const auto& entry : auth.routes) {
             if (entry.starts_with(prefix) && entry.size() > prefix.size()) {
               any_allowed = true;
               break;
@@ -319,6 +364,11 @@ void registerSubagentBuiltinPlugin(PluginManager& mgr, const compat::NativeUiCon
        "格式为 provider/model；开启「允许 Agent 为子智能体选择模型」时至少需配置一个模型。",
        "Entries in provider/model format; at least one model is required when model selection is enabled.",
        ConfigFieldKind::StringList, nlohmann::json::array(), 0, 0, {}},
+      {"allow_parent_model", "允许使用父 Agent 当前模型", "Allow the parent Agent's model",
+       "可选。留空保留旧配置语义（仅授权模型列表）；设置后默认模型始终获授权，设为 true 时父 Agent 当前模型也获授权，设为 false 且未设置默认模型时仍继承父模型。",
+       "Optional. Leave blank for legacy behavior (only the allowed models list). When set, the default model is always authorized; true also authorizes the parent Agent's current model, and false still falls back to the parent model when no default is set.",
+       // 默认值留 null：resolveEffectiveConfig 不物化缺省键，parseSubagentConfig 才能区分旧配置
+       ConfigFieldKind::Bool, nlohmann::json(), 0, 0, {}},
       {"allowed_agent_presets", "允许的 Agent 预设列表", "Allowed agent presets",
        "仅当列表非空时，subagent 才向模型暴露 agent_preset 字段并把选择限制在这些预设 ID 内；留空则不暴露并保持继承父预设的默认行为。",
        "Only a non-empty list exposes agent_preset to the model and restricts selection to these preset IDs; leave empty to keep the field hidden and inherit the parent preset.",

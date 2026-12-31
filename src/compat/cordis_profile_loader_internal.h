@@ -147,7 +147,7 @@ inline bool isConsumedConfigKey(const std::string& rid, std::string_view k) {
            k == "textFontFamily" || k == "codeFontFamily" || k == "terminalFontFamily";
   if (rid == "subagent") return k == "maxActiveSubagents" || k == "maxDepth";
   if (rid == "subagent-model-selection-settings")
-    return k == "enabled" || k == "allowedModels" || k == "defaultModel";
+    return k == "enabled" || k == "allowedModels" || k == "defaultModel" || k == "allowParentModel";
   if (rid == "web") return k == "searchProvider" || k == "fetchProvider";
   if (rid == "web-deepseek-api")
     return k == "count" || k == "searchBilling" || k == "fetchBilling" || k == "searchApiKeyEnv" ||

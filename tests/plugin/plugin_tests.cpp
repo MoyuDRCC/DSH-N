@@ -14,6 +14,7 @@
 #include "exec/world/world_registry.h"
 #include "net/http_transport.h"
 #include "plugin/builtins/builtin_plugins.h"
+#include "plugin/builtins/subagent_mount.h"
 #include "plugin/host_api_dispatcher.h"
 #include "plugin/services/external_plugin_service.h"
 #include "plugin/services/observability_services.h"
@@ -659,6 +660,30 @@ void testAllRemainingPluginsAndBundleLoader() {
   cfg.plugins["plugin-market"].config = {{"indexes", nlohmann::json::array()}};
   dsh::plugin::registerHeadlessBuiltinPlugins(*h.plugin_mgr, cfg);
   h.plugin_mgr->startAll();
+
+  // 子智能体模型授权：旧配置只授权显式列表；显式 allow_parent_model 后默认模型与父路由按上游规则授权
+  {
+    dsh::plugin::SubagentMountConfig sc;
+    sc.allow_model_selection = true;
+    CHECK(!dsh::plugin::collectAuthorizedSubagentRoutes(sc, "p", "m").error.empty());
+    sc.allowed_models = {"p/a"};
+    const auto legacy_auth = dsh::plugin::collectAuthorizedSubagentRoutes(sc, "p", "m");
+    CHECK(legacy_auth.error.empty() && dsh::plugin::isSubagentRouteAuthorized(legacy_auth, "p", "a"));
+    CHECK(!dsh::plugin::isSubagentRouteAuthorized(legacy_auth, "p", "m"));
+    sc.allow_parent_model = false;
+    sc.default_model = "p/d";
+    const auto fixed_only = dsh::plugin::collectAuthorizedSubagentRoutes(sc, "p", "m");
+    CHECK(dsh::plugin::isSubagentRouteAuthorized(fixed_only, "p", "d"));
+    CHECK(!dsh::plugin::isSubagentRouteAuthorized(fixed_only, "p", "m"));
+    sc.default_model.clear();
+    const auto parent_fallback = dsh::plugin::collectAuthorizedSubagentRoutes(sc, "p", "m");
+    CHECK(dsh::plugin::isSubagentRouteAuthorized(parent_fallback, "p", "m"));
+    sc.allow_parent_model = true;
+    sc.default_model = "p/d";
+    const auto with_parent = dsh::plugin::collectAuthorizedSubagentRoutes(sc, "p", "m");
+    CHECK(dsh::plugin::isSubagentRouteAuthorized(with_parent, "p", "d"));
+    CHECK(dsh::plugin::isSubagentRouteAuthorized(with_parent, "p", "m"));
+  }
 
   CHECK(h.plugin_mgr->setPluginEnabled("session-search", true).ok());
   CHECK(h.plugin_mgr->setPluginEnabled("session-titles", true).ok());

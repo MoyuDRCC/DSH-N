@@ -337,6 +337,82 @@ void testAgentPresetsAndConfigSuite() {
   CHECK(loaded3.value().legacy_enabled == std::optional<bool>(true));
   CHECK(loaded3.value().chat_enabled == std::optional<bool>(true));
 
+  // 部署默认非 ptc 且没有 selectedDefault 时，显式选择 ptc 也必须落盘
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: agent-preset-registry\n  config:\n    default: standard\n    legacyEnabled: true\n");
+  auto loaded_deploy = cfg_store.load();
+  CHECK(loaded_deploy.ok());
+  CHECK(!loaded_deploy.value().selected_agent_preset.has_value());
+  auto explicit_ptc = loaded_deploy.value();
+  explicit_ptc.default_agent_preset = "ptc";
+  explicit_ptc.selected_agent_preset = "ptc";
+  CHECK(cfg_store.save(explicit_ptc).ok());
+  auto reloaded_ptc = cfg_store.load();
+  CHECK(reloaded_ptc.ok());
+  CHECK(reloaded_ptc.value().selected_agent_preset == std::optional<std::string>("ptc"));
+  CHECK(reloaded_ptc.value().default_agent_preset == "ptc");
+
+  // 子智能体模型选择：缺键保持旧语义；allowParentModel 布尔值映射并可按 key 追踪来源；null 视为缺省
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: subagent-model-selection-settings\n  config:\n    enabled: true\n    allowedModels:\n"
+            "      - provider: alpha\n        model: a\n");
+  auto sel_legacy = cfg_store.load();
+  CHECK(sel_legacy.ok());
+  if (sel_legacy.ok()) {
+    const auto& scfg = sel_legacy.value().plugins.at("subagent").config;
+    CHECK(scfg.value("allow_model_selection", false));
+    CHECK(scfg.contains("allowed_models") && scfg["allowed_models"].size() == 1);
+    CHECK(!scfg.contains("allow_parent_model"));
+    CHECK(cfg_store.lastResolution().sourceOf("subagent-model-selection-settings.allowParentModel") == nullptr);
+  }
+
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: subagent-model-selection-settings\n  config:\n    enabled: true\n    allowParentModel: false\n");
+  auto sel_bool = cfg_store.load();
+  CHECK(sel_bool.ok());
+  if (sel_bool.ok()) {
+    const auto& scfg = sel_bool.value().plugins.at("subagent").config;
+    CHECK(scfg.contains("allow_parent_model"));
+    if (scfg.contains("allow_parent_model")) {
+      CHECK(scfg["allow_parent_model"].is_boolean() && !scfg["allow_parent_model"].get<bool>());
+    }
+    CHECK(cfg_store.lastResolution().sourceOf("subagent-model-selection-settings.allowParentModel") != nullptr);
+  }
+
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: subagent-model-selection-settings\n  config:\n    enabled: true\n    allowParentModel: null\n");
+  auto sel_null = cfg_store.load();
+  CHECK(sel_null.ok());
+  if (sel_null.ok()) {
+    const auto& scfg = sel_null.value().plugins.at("subagent").config;
+    CHECK(!scfg.contains("allow_parent_model"));
+    CHECK(cfg_store.lastResolution().sourceOf("subagent-model-selection-settings.allowParentModel") != nullptr);
+  }
+
+  // 保存时 config 存在布尔值才回写 allowParentModel；后续缺键不得删除既有 YAML 键
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: subagent-model-selection-settings\n  config:\n    enabled: true\n    allowParentModel: true\n");
+  auto sync_sel_res = cfg_store.load();
+  CHECK(sync_sel_res.ok());
+  if (sync_sel_res.ok()) {
+    CHECK(sync_sel_res.value().plugins.at("subagent").config.value("allow_parent_model", false));
+    auto sync_sel = sync_sel_res.value();
+    sync_sel.plugins["subagent"].config["allow_parent_model"] = false;
+    CHECK(cfg_store.save(sync_sel).ok());
+    CHECK(readText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml").find("allowParentModel: false") !=
+          std::string::npos);
+  }
+  auto retain_sel_res = cfg_store.load();
+  CHECK(retain_sel_res.ok());
+  if (retain_sel_res.ok()) {
+    auto retain_sel = retain_sel_res.value();
+    retain_sel.plugins["subagent"].config.erase("allow_parent_model");
+    CHECK(cfg_store.save(retain_sel).ok());
+    CHECK(readText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml").find("allowParentModel: false") !=
+          std::string::npos);
+  }
+  std::filesystem::remove(dsh_home / "profiles" / "desktop" / "cordis.patch.yml");
+
   // 验证用户自定义预设继承 base=ptc、损坏预设保留诊断且绝不覆盖内置 standard
   writeText(dsh_home / "presets" / "audit-ptc.json", R"JSON({
     "id": "audit-ptc",

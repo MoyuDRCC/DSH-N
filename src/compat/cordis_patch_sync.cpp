@@ -500,6 +500,16 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
                                                "@deepseek-ai/dsh-tool-subagent/model-selection-settings",
                                                "defaultModel", dm_blk);
     }
+    {
+      // allow_parent_model 仅在配置中显式存在时写回 YAML；缺失时保持既有键不动（不无条件删除）
+      const bool has_allow_parent = pc.contains("allow_parent_model") && pc["allow_parent_model"].is_boolean();
+      const std::string allow_parent_value =
+          has_allow_parent ? (pc["allow_parent_model"].get<bool>() ? "true" : "false") : std::string{};
+      any_changed |= yaml::patchSectionInPlace(lines,
+                                                {"subagent-model-selection-settings",
+                                                 "@deepseek-ai/dsh-tool-subagent/model-selection-settings",
+                                                 {{"allowParentModel", allow_parent_value, false, true, false}}});
+    }
   }
 
   if (dirty_web) {

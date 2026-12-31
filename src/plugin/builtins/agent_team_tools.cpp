@@ -294,6 +294,10 @@ public:
     child_opts.pin_approval_never = true;
     child_opts.interaction_gate = nullptr;
 
+    // 保存覆盖前的父会话模型路由：allow_parent_model 授权的是这个原始父路由
+    const std::string parent_provider = child_opts.selection.provider;
+    const std::string parent_model = child_opts.selection.model;
+
     // 校验并应用子智能体模型选择：仅在调用方显式指定路由时校验白名单；未指定时按 default_model 或父路由继承
     bool route_changed = false;
     bool used_default_model = false;
@@ -319,17 +323,6 @@ public:
         }
       }
 
-      auto checkAllowlist = [&](const std::string& combined) -> std::optional<std::string> {
-        if (cfg.allowed_models.empty()) {
-          return std::string("INVALID_MODEL_SELECTION_SETTINGS: Enabled subagent model selection requires at least one allowed model.");
-        }
-        if (std::find(cfg.allowed_models.begin(), cfg.allowed_models.end(), combined) == cfg.allowed_models.end()) {
-          return "MODEL_ROUTE_NOT_ALLOWED: Model '" + combined +
-                 "' is not in the allowed subagent models list. Call `list_subagent_models` to inspect authorized routes.";
-        }
-        return std::nullopt;
-      };
-
       const bool explicit_route = !req_prov.empty() || !req_mod.empty();
       if (explicit_route) {
         if (req_prov.empty() || req_mod.empty()) {
@@ -339,7 +332,15 @@ public:
         const bool same_route =
             (req_prov == child_opts.selection.provider && req_mod == child_opts.selection.model);
         if (cfg.allow_model_selection) {
-          if (auto err = checkAllowlist(combined)) return {*err, true};
+          // 与 list_subagent_models 共用授权集合：旧配置仅显式列表，新语义含默认模型与父路由
+          const SubagentModelRouteAuthorization auth =
+              collectAuthorizedSubagentRoutes(cfg, parent_provider, parent_model);
+          if (!auth.error.empty()) return {auth.error, true};
+          if (!isSubagentRouteAuthorized(auth, req_prov, req_mod)) {
+            return {"MODEL_ROUTE_NOT_ALLOWED: Model '" + combined +
+                        "' is not authorized for subagent delegation. Call `list_subagent_models` to inspect authorized routes.",
+                    true};
+          }
         } else if (!internal_sync) {
           return {"MODEL_SELECTION_DISABLED: Subagent model selection is disabled in settings.", true};
         }
