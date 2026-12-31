@@ -241,6 +241,13 @@ std::wstring_view I18nCatalog::translateUnlocked(const wchar_t* zh, const wchar_
   if (is_zh_) return zh_sv;
   if (is_en_) return en_sv;
 
+  // DSH-N 显式 (英文, 中文) 对照优先于内置英文匹配：同一英文源文在不同语境下可能需要不同译文。
+  std::wstring pair_key(en_sv);
+  pair_key.push_back(L'\x1f');
+  pair_key += zh_sv;
+  if (auto alias = builtin_dshn_aliases_.find(pair_key); alias != builtin_dshn_aliases_.end()) return alias->second;
+  if (auto tr = builtin_dshn_translations_.find(pair_key); tr != builtin_dshn_translations_.end()) return tr->second;
+
   // 唯一的内置英文匹配。
   if (auto it = builtin_by_en_.find(en_sv); it != builtin_by_en_.end()) return it->second;
 
@@ -252,14 +259,6 @@ std::wstring_view I18nCatalog::translateUnlocked(const wchar_t* zh, const wchar_
     if (auto pair = builtin_ambiguous_pair_.find(pair_key); pair != builtin_ambiguous_pair_.end()) return pair->second;
     return amb->second;
   }
-
-  // DSH-N 显式 (英文, 中文) 对照：内置词典键别名，其次是自有文案的六语种译文。
-  // 它们精确到源文对，必须排在中文源文兜底之前（如 内容/Instruction 不能被内置词典的“内容”抢走）。
-  std::wstring pair_key(en_sv);
-  pair_key.push_back(L'\x1f');
-  pair_key += zh_sv;
-  if (auto alias = builtin_dshn_aliases_.find(pair_key); alias != builtin_dshn_aliases_.end()) return alias->second;
-  if (auto tr = builtin_dshn_translations_.find(pair_key); tr != builtin_dshn_translations_.end()) return tr->second;
 
   // 英文与显式对照都未命中时，再用唯一中文源文兜底（歧义中文不猜测）；仍未命中回退英文原文。
   if (auto z = builtin_by_zh_.find(zh_sv); z != builtin_by_zh_.end()) return z->second;

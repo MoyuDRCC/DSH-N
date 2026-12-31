@@ -1300,3 +1300,89 @@
 1	超高	Extra High	src/ui/views/chat/hero_controls_view.cpp:177
 1	极高	Max	src/ui/views/chat/hero_controls_view.cpp:178
 1	自动	Auto	src/ui/views/chat/composer_dock_command_popup.cpp:155
+1	没有检查	No checks	src/ui/views/chat/session_panel_forge.cpp
+1	{count} 项检查失败	{count} checks failed	src/ui/views/chat/session_panel_forge.cpp
+1	检查中	Checks running	src/ui/views/chat/session_panel_forge.cpp
+1	已取消 {count} 项检查	{count} checks cancelled	src/ui/views/chat/session_panel_forge.cpp
+1	{count} 项检查全部通过	All {count} checks passed	src/ui/views/chat/session_panel_forge.cpp
+1	检查失败	Checks failed	src/ui/views/chat/session_panel_forge.cpp
+1	失败	Failed	src/ui/views/chat/session_panel_forge.cpp
+1	进行中	Running	src/ui/views/chat/session_panel_forge.cpp
+1	已取消	Cancelled	src/ui/views/chat/session_panel_forge.cpp
+1	通过	Passed	src/ui/views/chat/session_panel_forge.cpp
+1	跳过	Skipped	src/ui/views/chat/session_panel_forge.cpp
+1	已批准	Approved	src/ui/views/chat/session_panel_forge.cpp
+1	要求修改	Changes requested	src/ui/views/chat/session_panel_forge.cpp
+1	等待评审	Review required	src/ui/views/chat/session_panel_forge.cpp
+1	尚未请求评审	No review requested	src/ui/views/chat/session_panel_forge.cpp
+1	无冲突	No conflicts	src/ui/views/chat/session_panel_forge.cpp
+1	与 {base} 有冲突	Conflicts with {base}	src/ui/views/chat/session_panel_forge.cpp
+1	落后于 {base}	Behind {base}	src/ui/views/chat/session_panel_forge.cpp
+1	受阻	Blocked	src/ui/views/chat/session_panel_forge.cpp
+1	检查未通过	Checks failing	src/ui/views/chat/session_panel_forge.cpp
+1	正在检查冲突	Checking for conflicts	src/ui/views/chat/session_panel_forge.cpp
+1	正在读取变更…	Reading changes…	src/ui/views/chat/session_panel_forge.cpp
+1	无法读取变更请求状态	The change request status could not be read	src/ui/views/chat/session_panel_forge.cpp
+1	重试	Retry	src/ui/views/chat/session_panel_forge.cpp
+1	确认	Confirm	src/ui/views/chat/session_panel_forge.cpp
+1	取消	Cancel	src/ui/views/chat/session_panel_forge.cpp
+1	查看变更	View changes	src/ui/views/chat/session_panel_forge.cpp
+1	在浏览器中打开	Open in browser	src/ui/views/chat/session_panel_forge.cpp
+1	在 {forge} 中打开	Open on {forge}	src/ui/views/chat/session_panel_forge.cpp
+1	复制变更请求链接	Copy change request link	src/ui/views/chat/session_panel_forge.cpp
+1	标记为可评审	Ready for review	src/ui/views/chat/session_panel_forge.cpp
+1	已合并到 {base}	Merged into {base}	src/ui/views/chat/session_panel_forge.cpp
+1	已关闭	Closed	src/ui/views/chat/session_panel_forge.cpp
+1	状态	Status	src/ui/views/chat/session_panel_forge.cpp
+1	重跑失败项	Rerun failed	src/ui/views/chat/session_panel_forge.cpp
+1	检查	Checks	src/ui/views/chat/session_panel_forge.cpp
+1	评审	Review	src/ui/views/chat/session_panel_forge.cpp
+1	合并	Merge	src/ui/views/chat/session_panel_forge.cpp
+1	变更	Changes	src/ui/views/chat/session_panel_forge.cpp
+1	{count} 条未解决讨论	{count} unresolved threads	src/ui/views/chat/session_panel_forge.cpp
+1	创建合并提交	Create a merge commit	src/ui/views/chat/session_panel_forge.cpp
+1	压缩合并	Squash and merge	src/ui/views/chat/session_panel_forge.cpp
+1	变基合并	Rebase and merge	src/ui/views/chat/session_panel_forge.cpp
+1	确认合并	Confirm merge	src/ui/views/chat/session_panel_forge.cpp
+1	提交已更新，请重新检查后再打开合并菜单	New commits arrived. Review them before reopening the merge menu.	src/ui/views/chat/session_panel_forge.cpp
+1	取消自动合并	Cancel auto-merge	src/ui/views/chat/session_panel_forge.cpp
+1	已启用自动合并	Auto-merge enabled	src/ui/views/chat/session_panel_forge.cpp
+1	自动合并	Auto-merge	src/ui/views/chat/session_panel_forge.cpp
+1	启用自动合并	Enable auto-merge	src/ui/views/chat/session_panel_forge.cpp
+1	无法读取 {host} 的变更请求	Can't read change requests on {host}	src/ui/views/chat/session_panel_forge.cpp
+1	需要登录 {host}	Sign in to {host}	src/ui/views/chat/session_panel_forge.cpp
+1	未找到 {command} 命令。请先安装 {tool} 并登录。	The {command} command was not found. Install {tool} and sign in first.	src/ui/views/chat/session_panel_forge.cpp
+1	复制登录命令	Copy sign-in command	src/ui/views/chat/session_panel_forge.cpp
+1	已复制	Copied	src/ui/views/chat/session_panel_forge.cpp
+1	收起	Show less	src/ui/views/chat/session_panel_forge.cpp
+1	显示其余 {count} 个	Show {count} more	src/ui/views/chat/session_panel_forge.cpp
+1	需要处理	Needs attention	src/ui/views/chat/session_panel_forge.cpp
+1	运行中	Running	src/ui/views/chat/session_panel_forge.cpp
+1	等待中	Waiting	src/ui/views/chat/session_panel_forge.cpp
+1	已完成	Done	src/ui/views/chat/session_panel_forge.cpp
+1	已取消	Canceled	src/ui/views/chat/session_panel_forge.cpp
+1	未运行	Inactive	src/ui/views/chat/session_panel_forge.cpp
+1	变更请求	Change requests	src/ui/views/chat/session_panel_forge.cpp
+1	负责人：{name}	Owner: {name}	src/ui/views/chat/session_panel_forge.cpp
+1	打开	Open	src/ui/views/chat/session_panel_forge.cpp
+1	在侧边栏打开	Open in sidebar	src/ui/views/chat/session_panel_forge.cpp
+1	重命名	Rename	src/ui/views/chat/session_panel_forge.cpp
+1	复制 Session ID	Copy Session ID	src/ui/views/chat/session_panel_forge.cpp
+1	归档会话	Archive session	src/ui/views/chat/session_panel_forge.cpp
+1	在文件夹显示	Show in folder	src/ui/views/chat/session_panel_forge.cpp
+1	复制文件夹路径	Copy folder path	src/ui/views/chat/session_panel_forge.cpp
+1	已复制路径	Copied path	src/ui/views/chat/session_panel_forge.cpp
+1	主目录不可用	Main folder unavailable	src/ui/views/chat/session_panel_forge.cpp
+1	主目录	Main folder	src/ui/views/chat/session_panel_forge.cpp
+1	目录不可用	Folder unavailable	src/ui/views/chat/session_panel_forge.cpp
+1	目录	Folder	src/ui/views/chat/session_panel_forge.cpp
+1	不可用	Unavailable	src/ui/views/chat/session_panel_forge.cpp
+1	工作区环境	Workspace environment	src/ui/views/chat/session_panel_forge.cpp
+1	编辑工作区	Edit workspace	src/ui/views/chat/session_panel_forge.cpp
+1	无法停止	Could not stop	src/ui/views/chat/session_panel_forge.cpp
+1	再次点击停止	Click again to stop	src/ui/views/chat/session_panel_forge.cpp
+1	停止	Stop	src/ui/views/chat/session_panel_forge.cpp
+1	……较早的输出已丢弃……	… earlier output dropped …	src/ui/views/chat/session_panel_forge.cpp
+1	（无输出）	(no output)	src/ui/views/chat/session_panel_forge.cpp
+1	复制	Copy	src/ui/views/chat/session_panel_forge.cpp
+1	展开	Show more	src/ui/views/chat/session_panel_forge.cpp
