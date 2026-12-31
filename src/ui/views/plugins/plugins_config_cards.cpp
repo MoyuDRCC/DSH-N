@@ -75,10 +75,6 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
     const std::string eff_default_model = pluginCfgStr(p, "default_model", "");
     const bool eff_allow_sel = pluginCfgBool(p, "allow_model_selection", false);
     const bool eff_allow_parent = pluginCfgBool(p, "allow_parent_model", false);
-    // 配置中存在 allow_parent_model bool 即为新语义；缺键或非 bool 视为需要转换的旧配置
-    const bool has_allow_parent_key = p.current_config.is_object() &&
-        p.current_config.contains("allow_parent_model") && p.current_config["allow_parent_model"].is_boolean();
-    const bool legacy_enabled = eff_allow_sel && !has_allow_parent_key;
 
     std::set<std::string> committed_models;
     if (p.current_config.is_object() && p.current_config.contains("allowed_models") &&
@@ -143,12 +139,11 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
       dirty = true;
       patch["allowed_models"] = std::vector<std::string>(snap.selected_models.begin(), snap.selected_models.end());
     }
-    // 开启模型选择或改动父模型授权开关时写入显式 bool，使后端按新语义把默认项/父模型纳入授权；
-    // 旧配置开启模型选择后保存一次即可完成转换，默认项不再是未授权的空列表状态。
-    if (snap.allow_model_selection || snap.allow_parent_model != eff_allow_parent) {
+    // 仅父模型授权开关变化，或初始关闭选择、本次显式开启时写入显式 bool；保存无关字段不触碰该键。
+    if (snap.allow_parent_model != eff_allow_parent || (!eff_allow_sel && snap.allow_model_selection)) {
       patch["allow_parent_model"] = snap.allow_parent_model;
     }
-    if (snap.allow_parent_model != eff_allow_parent || legacy_enabled) dirty = true;
+    if (snap.allow_parent_model != eff_allow_parent) dirty = true;
 
     const auto groups = ctrl->modelProviderGroups();
     std::unordered_set<std::string> available_keys;
@@ -239,7 +234,7 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
                   snap.allow_model_selection
                       ? ctrl->tr(L"开启后，Agent 可以从下方授权模型中，为每个子智能体选择提供方、模型和推理强度。修改会立即对所有会话生效。",
                                  L"When enabled, agents can choose a provider, model, and reasoning effort for each Subagent from the authorized models below. Changes apply immediately to every session.")
-                      : ctrl->tr(L"关闭后，子智能体使用配置的默认模型或继承父 Agent 的模型；已选模型会保留。",
+                      : ctrl->tr(L"关闭后，子智能体使用配置的默认模型或继承父 Agent 的模型。",
                                  L"Subagents use configured defaults or inherit the parent agent's model. Saved model choices are retained."),
                   snap.allow_model_selection, [draft_st](bool next_on) mutable {
                     auto d = draft_st.peek();

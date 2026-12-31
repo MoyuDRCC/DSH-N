@@ -2,6 +2,7 @@
 
 #include "base/utf.h"
 #include "llm/types.h"
+#include "ui/theme/failure_copy.h"
 
 #include <algorithm>
 #include <sstream>
@@ -161,30 +162,13 @@ bool isContinuableFailureCode(std::string_view code) noexcept {
 }
 
 std::wstring formatFailureMessage(std::string_view code, std::string_view raw_message, bool english) {
-  if (code == "ACCOUNT_SIGNED_OUT") {
-    return english ? L"Stopped because you signed out of DeepSeek."
-                   : L"任务已因退出 DeepSeek 登录而停止。";
+  // 无失败码的旧日志保留原文；有码按统一失败表渲染，并仅在规则允许时附加原始诊断
+  if (code.empty()) return utf::utf8ToWide(raw_message);
+  std::wstring text = formatFailureCopyText(code, english);
+  if (failureCopyRule(code).diagnostic && !raw_message.empty()) {
+    text += L"\n" + utf::utf8ToWide(raw_message);
   }
-  if (code == "INTERRUPTED") {
-    return english ? L"The DSH process exited before this turn finished."
-                   : L"DSH 进程在本轮完成前退出（例如被强制结束、崩溃或关闭超时），重新启动后本轮已中止。未完成的工具调用结果未知。";
-  }
-  if (code == "ACCOUNT_SIGN_IN_REQUIRED") {
-    return english ? L"Sign in to DeepSeek and make sure the endpoint supports account authentication."
-                   : L"请先登录 DeepSeek，并确认请求地址支持账号认证。";
-  }
-  if (code == "ACCOUNT_EXPIRED") {
-    return english ? L"Session expired. Please sign in to DeepSeek again."
-                   : L"登录信息已失效，请重新登录 DeepSeek。";
-  }
-  if (code == "QUOTA" || code == "ACCOUNT_QUOTA") {
-    return english ? L"Quota exceeded for this request" : L"当前请求的额度已用尽";
-  }
-  // 脱敏 AUTH 原始错误，防止服务端回显 API 密钥或令牌片段
-  if (code == "AUTH") {
-    return english ? L"Invalid API key" : L"API 密钥无效";
-  }
-  return utf::utf8ToWide(raw_message);
+  return text;
 }
 
 void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev) {
@@ -754,12 +738,15 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
       err.collapsed = false;
       std::string raw_code;
       std::string raw_msg = "Turn failed";
+      std::string recorded_msg;
       if (rsn.contains("error") && rsn["error"].is_object()) {
         raw_code = safeJsonStr(rsn["error"], "code");
         raw_msg = safeJsonStr(rsn["error"], "message", "Turn failed");
+        recorded_msg = safeJsonStr(rsn["error"], "message");
       }
       turn_end_err_code = raw_code;
       err.error_code = utf::utf8ToWide(raw_code);
+      err.error_message = utf::utf8ToWide(recorded_msg);
       err.body = formatFailureMessage(raw_code, raw_msg, en);
       const bool is_stopped = (raw_code == "ACCOUNT_SIGNED_OUT" || raw_code == "INTERRUPTED");
       err.title = is_stopped ? (en ? L"Task stopped" : L"任务已停止")

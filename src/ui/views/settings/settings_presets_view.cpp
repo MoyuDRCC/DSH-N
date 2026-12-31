@@ -452,15 +452,15 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
       el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
       tf.size = 16.f;
       tf.weight = 600;
-      el::ui::TextProps tp{ctrl->tr(L"Agent 预设", L"Agent presets"), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+      el::ui::TextProps tp{ctrl->tr(L"会话模式", L"Session modes"), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
       tp.fontSpec = &tf;
       el::ui::Text(tp);
 
       el::FontSpec inf = el::Tok::font(el::Tk::kFontBase);
       inf.size = 14.f;
       el::ui::TextProps ip{
-          ctrl->tr(L"选择 Agent 的工具和工作方式。日常任务用「智能体模式」，聊天和日常搜索用「聊天模式」，也可让 Agent 帮你创建自定义模式。",
-                   L"Choose the agent's tools and how it works. Use Agent Mode for everyday tasks, Chat mode for conversation and search, or let the agent help you create a custom mode."),
+          ctrl->tr(L"选择新任务的默认模式。有多个模式可选时，你可以在发送第一条消息前切换。",
+                   L"Choose the default mode for new tasks. If several modes are available, you can switch before sending the first message."),
           el::Tk::kFontBase,
           el::Tk::kColorTextSecondary};
       ip.fontSpec = &inf;
@@ -488,6 +488,9 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
 
         if (advanced_open.get()) {
           const bool chat_on = chat_visible;
+          // 错误优先于常规说明展示：默认保护提示与保存失败提示按控制器状态切换
+          const ChatModeError chat_err = ctrl->chatModeError();
+          const ChatModeError legacy_err = ctrl->legacySaveError();
           el::ui::Column(
               el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_hairline, 0.5f).radius(12.f).gapSize(0.f),
               [&]() {
@@ -517,17 +520,23 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
                 };
                 renderSwitchRow(
                     ctrl->tr(L"启用聊天模式", L"Enable Chat mode"),
-                    ctrl->tr(L"聊天和日常搜索使用的模式，首次使用或打开导入对话时自动启用。",
-                             L"The mode for conversation and everyday search. Turns on at first use or when an imported conversation opens."),
-                    chat_on, [ctrl, chat_is_default](bool next) {
-                      if (chat_is_default && !next) return;
-                      ctrl->setChatModeEnabled(next);
-                    });
+                    chat_err == ChatModeError::SaveFailed
+                        ? ctrl->tr(L"无法保存聊天模式设置，请重试",
+                                   L"Could not save the Chat mode setting. Try again.")
+                        : (chat_err == ChatModeError::DefaultProtected || chat_is_default
+                               ? ctrl->tr(L"请先选择其他默认模式，再关闭聊天模式",
+                                          L"Choose another default mode before turning off Chat.")
+                               : ctrl->tr(L"启用后，可在新任务中选择聊天模式。",
+                                          L"When enabled, you can select Chat mode for new tasks.")),
+                    chat_on, [ctrl](bool next) { ctrl->setChatModeEnabled(next); });
                 el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline), []() {});
                 renderSwitchRow(
-                    ctrl->tr(L"启用传统模式（原标准模式）", L"Enable Legacy mode"),
-                    ctrl->tr(L"Agent 直接调用工具的旧模式，适用于依赖直接调用工具的工作流。",
-                             L"The previous mode where the agent calls tools directly, for workflows that depend on direct tool calls."),
+                    ctrl->tr(L"启用传统模式（原标准模式）", L"Enable legacy mode (formerly Standard mode)"),
+                    legacy_err == ChatModeError::SaveFailed
+                        ? ctrl->tr(L"无法保存传统模式设置，请重试",
+                                   L"Could not save the legacy mode setting. Try again.")
+                        : ctrl->tr(L"启用后，可在新任务中选择传统模式。",
+                                   L"When enabled, you can select Legacy mode for new tasks."),
                     legacy_enabled, [ctrl](bool next) { ctrl->setLegacyPresetsEnabled(next); });
               });
         }
@@ -595,7 +604,7 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
                 el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
                 cf.size = 14.f;
                 el::ui::TextProps cp{
-                    ctrl->tr(L"让 Agent 帮我创建预设模式", L"Let the agent help me create a preset"),
+                    ctrl->tr(L"让 Agent 创建会话模式", L"Let the agent create a session mode"),
                     el::Tk::kFontBase,
                     el::Tk::kColorTextPrimary};
                 cp.fontSpec = &cf;
@@ -869,7 +878,7 @@ void renderHeroPresetSeat(const std::shared_ptr<AppController>& ctrl,
         pp,
         [&]() {
           renderDshTooltip(
-              ctrl->tr(L"选择新任务使用的 Agent 预设", L"Choose the agent preset for your new task"),
+              ctrl->tr(L"选择新任务使用的会话模式", L"Choose the session mode for your new task"),
               el::Placement::AboveCenter,
               [&]() {
                 const el::Color rest_bg =

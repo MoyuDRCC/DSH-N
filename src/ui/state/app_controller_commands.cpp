@@ -400,8 +400,8 @@ AppController::SlashDispatchStatus AppController::dispatchSlashCommandForSession
       return SlashDispatchStatus::Rejected;
     }
     if (*preset == "auto" && !isPluginActive("auto-review")) {
-      showSidebarToast(std::wstring(tr(L"请先在插件中心启用「自动权限模式」插件",
-                                       L"Enable the Auto permission mode plugin before selecting 'auto'")),
+      showSidebarToast(std::wstring(tr(L"请先在插件中心启用「自动」插件",
+                                       L"Enable the Auto plugin in Plugins before selecting 'auto'")),
                        ToastTone::Warning);
       if (on_done) on_done(false);
       return SlashDispatchStatus::Rejected;

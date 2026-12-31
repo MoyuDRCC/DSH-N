@@ -1,5 +1,6 @@
 add_library(dsh_ui_model STATIC
   activity_rules.cpp
+  ../theme/failure_copy.cpp
   process_grouper.cpp
   ptc_projection.cpp
   quote_markdown.cpp

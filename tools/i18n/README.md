@@ -7,8 +7,8 @@
 | 文件 | 字节 | 内容 |
 | --- | ---: | --- |
 | `rc4_resource.json` | 2,907,838 | dsh-v0.3.0-rc.4（commit `22a53e17f6b4c38096bfa655da76c46f2f9887b3`）的 8 语种 locale 词典：95 个命名空间（94 个 `locale.register` + desktop 主壳）、每语种 5821 个 key。 |
-| `ui_i18n_r2_remaining.txt` | 82,156 | DSH-N 自有的 685 条 `(zh, en)` 源文对。每行 `count<Tab>zh<Tab>en<Tab>location`（CRLF），行序即源文对索引 0..684。 |
-| `translations/{ja,es,fr,de,ru,pt}.json` | 合计 238,815 | 六语种各 685 条译文，键 `"0"`..`"684"` 与源文对行序一一对应。 |
+| `ui_i18n_r2_remaining.txt` | 93,067 | DSH-N 自有的 776 条 `(zh, en)` 源文对。每行 `count<Tab>zh<Tab>en<Tab>location`（CRLF），行序即源文对索引 0..775。 |
+| `translations/{ja,es,fr,de,ru,pt}.json` | 合计 282,442 | 六语种各 776 条译文，键 `"0"`..`"775"` 与源文对行序一一对应。 |
 | `ui_i18n_r2_aliases.json` | 11,144 | 68 条 DSH-N `(zh, en)` 源文对到 rc.4 `(ns, key)` 的别名；`idx` 与 `count` 是原扫描 pairs 的下标与出现次数，生成器不使用。 |
 
 译文 json 的键是字符串序号；译文值以及源文对里的换行字面量可能是 `\n` 或 `\\n`（一个或两个反斜杠），生成时都会还原为真换行再写成 C++ 字符串字面量。
@@ -26,7 +26,7 @@ python tools/i18n/i18n_generate_aliases.py
 | 生成器 | 输入 | 输出 | 说明 |
 | --- | --- | --- | --- |
 | `i18n_generate_rc4_resources.py` | `data/i18n/rc4_resource.json` | `src/ui/theme/i18n_rc4_resources.inc` | 八语种各输出一段紧凑 JSON，切成单行 raw 字符串常量。LF、单个结尾换行。 |
-| `i18n_generate_translations.py` | `data/i18n/ui_i18n_r2_remaining.txt` + `data/i18n/translations/*.json` | `src/ui/theme/i18n_dshn_translations.inc` | 语种序 ja/es/fr/de/ru/pt，各语种内按源文对行序，共 4110 条；LF。 |
+| `i18n_generate_translations.py` | `data/i18n/ui_i18n_r2_remaining.txt` + `data/i18n/translations/*.json` | `src/ui/theme/i18n_dshn_translations.inc` | 语种序 ja/es/fr/de/ru/pt，各语种内按源文对行序，共 4656 条；LF。 |
 | `i18n_generate_aliases.py` | `data/i18n/rc4_resource.json` + `data/i18n/ui_i18n_r2_aliases.json` | `src/ui/theme/i18n_dshn_aliases.inc` | 写出前逐条硬校验六语种目标译文的前后缀符号、空白与占位符集合（`i18n_alias_boundary.py`）；任一不符即退出且不写文件。CRLF。 |
 
 `i18n_alias_boundary.py` 是别名校验的共用模块，`i18n_rc4_lib.py` 是 rc.4 TypeScript locale 静态求值器（dump 脚本的依赖）。
@@ -47,8 +47,8 @@ python tools/i18n/i18n_dump_registrations.py
 | 文件 | SHA-256 |
 | --- | --- |
 | `data/i18n/rc4_resource.json` | `373b3bc8d3cedcc60de832e4e686a1d6e7d83f9feb9351f9849ab9ed0c9e5da1` |
-| `data/i18n/ui_i18n_r2_remaining.txt` | `ac7f5e680bc3d24ad99d88020d07be527a9748b4b68d46c0d79985dad374d2ef` |
+| `data/i18n/ui_i18n_r2_remaining.txt` | `60fe2c4e6ff205b5f9122f3000bd7148a91db8354dbd7858f23c2696ba315615` |
 | `data/i18n/ui_i18n_r2_aliases.json` | `ba2a31c319691681defcf3b3c64ab509e328ecc635cb4f6742b4303e211d7041` |
-| `src/ui/theme/i18n_rc4_resources.inc`（2,932,931 B） | `be88c9edb07647e38286ee70996786d5c91153b837b0676f6d5741234c3d1e24` |
-| `src/ui/theme/i18n_dshn_translations.inc`（582,767 B） | `6a112188e585a4f0fd4a8af4fc80b68f2a853616a3fb6602ae0d690067d0510d` |
-| `src/ui/theme/i18n_dshn_aliases.inc`（7,600 B） | `d9447f2b305353e7d5d00fc6707e6f32d21080c400f87dba84bb36b403def5d1` |
+| `src/ui/theme/i18n_rc4_resources.inc`（2,932,835 B） | `62299892b86bdbbf4115f10dbe10c52e3eb8039bfe4ed2f3222f7b4472d7257d` |
+| `src/ui/theme/i18n_dshn_translations.inc`（682,498 B） | `3bceb4cc3838a1c424f48afba5b979cc66d9b61d32237eb3beb3ebdf6336dcc3` |
+| `src/ui/theme/i18n_dshn_aliases.inc`（7,521 B） | `55f7ae521583f3fde5baf7f7dbfd866b788a23e9315dd7e8a666ff51f6a8eb75` |

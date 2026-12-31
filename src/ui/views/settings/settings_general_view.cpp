@@ -517,8 +517,8 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
         renderSettingsFlatRow(
             pal,
             ctrl->tr(L"显示代码工作视图", L"Show coding view"),
-            ctrl->tr(L"开启后，显示轨迹、本轮代码差异，可选择完整的 Agent 预设切换",
-                     L"Shows trajectory, code diffs, and all Agent presets"),
+            ctrl->tr(L"开启后，显示轨迹、本轮代码差异，可选择完整的会话模式切换",
+                     L"Shows trajectory, code diffs, and all session modes"),
             [&]() {
               renderHighContrastSwitch(pal, cfg.show_code_work_view, false,
                                        [ctrl](bool v) { ctrl->setShowCodeWorkView(v); });

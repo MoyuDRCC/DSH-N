@@ -5,6 +5,7 @@
 #include "ui/model/session_projector.h"
 #include "ui/model/sidebar_search_index.h"
 #include "ui/model/shell_card_rules.h"
+#include "ui/theme/failure_copy.h"
 #include "ui/views/chat/composer_candidate_refresh.h"
 #include "ui/views/chat/composer_reference_icon.h"
 #include "ui/views/plugins/plugins_workspace_model.h"
@@ -351,6 +352,80 @@ void testEnglishLocalizationAndHelpers() {
     }
   }
   CHECK(found_en_turn_proc);
+
+  // 失败码表映射、诊断保留/隐藏与 TurnError/工具错误结构化投影
+  {
+    using namespace dsh::ui;
+    // 表映射与 HTTP 状态占位替换
+    const FailureCopyRule& transport = failureCopyRule("TRANSPORT");
+    CHECK(std::wstring(transport.cause_zh) == L"连接模型服务失败");
+    CHECK(transport.action_zh != nullptr && std::wstring(transport.action_zh) == L"请检查网络、代理或安全软件后重试");
+    CHECK(transport.diagnostic);
+    CHECK(!failureCopyRule("MISSING_CREDENTIAL").diagnostic);
+    CHECK(!failureCopyRule("AUTH").diagnostic);
+    std::string_view status;
+    const FailureCopyRule& http = failureCopyRule("HTTP_429", &status);
+    CHECK(status == "429");
+    CHECK(std::wstring(http.cause_en).find(L"{status}") != std::wstring::npos);
+    CHECK(formatFailureCopyText("HTTP_429", true) ==
+          L"The model service rejected the request (HTTP 429). Check the base URL and model.");
+    CHECK(formatFailureCopyText("HTTP_503", false) ==
+          L"模型服务拒绝了请求（HTTP 503），请检查 API 地址和模型");
+    // 未知码回退 internal；DSH-N 特有码保留既有语义
+    CHECK(formatFailureCopyText("NO_SUCH_CODE", false) ==
+          L"DeepSeek Harness 内部出错，请重新发送；多次出现时，请反馈并附上详情");
+    CHECK(formatFailureCopyText("ACCOUNT_EXPIRED", false) == L"登录信息已失效，请重新登录 DeepSeek。");
+    CHECK(formatFailureCopyText("INTERRUPTED", true) == L"The DSH process exited before this turn finished.");
+    CHECK(formatFailureCopyText("ACCOUNT_SIGNED_OUT", false) == L"任务已因退出 DeepSeek 登录而停止。" );
+    // diagnostic 规则：false 的码隐藏原文，true 的码原文另起第二行，无码保留原文
+    CHECK(formatFailureMessage("AUTH", "sk-secret-raw", true) ==
+          L"The API key is invalid or lacks permission. Check the key and base URL in Settings → Models.");
+    CHECK(formatFailureMessage("TRANSPORT", "connect ECONNREFUSED", true) ==
+          L"Could not connect to the model service. Check your network, proxy, or security software, then try again.\nconnect ECONNREFUSED");
+    CHECK(formatFailureMessage("", "raw failure", false) == L"raw failure");
+
+    // TurnError 投影：保留 error_code 与原始 error_message；正文按表渲染并遵循诊断规则
+    const auto start = parseLine(R"({"seq":0,"type":"turn/start","time":1700000001000,"data":{"turn":1}})");
+    const auto user = parseLine(R"({"seq":1,"type":"user/message","time":1700000001100,"surfaceOp":"append","data":{"role":"user","content":[{"type":"text","text":"hi"}]}})");
+    const auto turn_end = parseLine(R"({"seq":2,"type":"turn/end","time":1700000001200,"data":{"turn":1,"reason":{"kind":"error","error":{"code":"ACCOUNT_EXPIRED","message":"secret raw token"}}}})");
+    SessionViewProjector::Options failure_opts;
+    failure_opts.english = false;
+    const auto auth_view = SessionViewProjector::projectEvents({start, user, turn_end}, failure_opts);
+    const ChatDisplayItem* err_item = nullptr;
+    for (const auto& item : auth_view.items) {
+      if (item.kind == ChatDisplayItem::Kind::TurnError) { err_item = &item; break; }
+    }
+    CHECK(err_item != nullptr);
+    if (err_item) {
+      CHECK(err_item->error_code == L"ACCOUNT_EXPIRED");
+      CHECK(err_item->error_message == L"secret raw token");
+      CHECK(err_item->title == L"本轮运行失败");
+      CHECK(err_item->body == L"登录信息已失效，请重新登录 DeepSeek。");
+      CHECK(err_item->body.find(L"secret raw token") == std::wstring::npos);
+    }
+    // 旧日志无 error 对象时 summary 前缀兜底仍可识别；新日志保留结构化 name/code/reason
+    const auto denied = projectShellCard("read_file", "{}", "",
+        "The auto-permission reviewer rejected call 1 of your response, so it was not executed.", true);
+    CHECK(denied.tool_error_code == L"TOOL_ERROR");
+    CHECK(denied.tool_error_reason.find(L"The auto-permission reviewer rejected call 1") != std::wstring::npos);
+    {
+      using nlohmann::json;
+      const json call_event = {{"seq", 0}, {"type", "tool/call"}, {"time", 1700000001000},
+          {"data", {{"turn", 1}, {"step", 1}, {"callId", "call_auto"}, {"name", "read_file"}, {"arguments", "{}"}}}};
+      const json result_event = {{"seq", 1}, {"type", "tool/result"}, {"time", 1700000001100},
+          {"data", {{"turn", 1}, {"step", 1},
+              {"message", {{"role", "tool"}, {"toolCallId", "call_auto"}, {"toolName", "read_file"},
+                  {"isError", true}, {"content", json::array({{{"type", "text"}, {"text", "The auto-permission reviewer rejected call 1 of your response, so it was not executed. Reason: Needs network"}}})}}},
+              {"error", {{"name", "AutoReviewDeniedError"}, {"code", "AUTO_REVIEW_DENIED"}, {"reason", "Needs network\nsecond line"}}}}}};
+      const auto view = SessionViewProjector::projectEvents({parseLine(call_event.dump()), parseLine(result_event.dump())}, failure_opts);
+      for (const auto& item : view.items) {
+        if (item.kind != ChatDisplayItem::Kind::ToolCall) continue;
+        CHECK(item.tool_error_name == L"AutoReviewDeniedError");
+        CHECK(item.tool_error_code == L"AUTO_REVIEW_DENIED");
+        CHECK(item.tool_error_reason == L"Needs network\nsecond line");
+      }
+    }
+  }
 }
 
 void testAgentTeamProjectionAndForkIsolation() {
@@ -1162,6 +1237,69 @@ void testDurablePrunerProjectionRegression() {
   }
 }
 
+void testStickyTurnAndRequestHeaderFlags() {
+  dsh::ui::SessionViewProjector::Options opts;
+  opts.workspace_utf8 = "E:/ws";
+  opts.english = false;
+  const auto turn_start = parseLine(R"({"seq":0,"type":"turn/start","time":1700000001000,"data":{"turn":1}})");
+  const auto req_header = parseLine(R"({"seq":1,"type":"request/header","time":1700000001100,"data":{"header":{"config":{"provider":"deepseek","model":"deepseek-chat"},"tools":[]}}})");
+
+  // 全量投影：turn/start 与 request/header 分别置位，互不误置
+  const auto empty_view = dsh::ui::SessionViewProjector::projectEvents({}, opts);
+  CHECK(!empty_view.has_turn_start && !empty_view.has_request_header);
+  const auto start_only = dsh::ui::SessionViewProjector::projectEvents({turn_start}, opts);
+  CHECK(start_only.has_turn_start && !start_only.has_request_header);
+  const auto header_only = dsh::ui::SessionViewProjector::projectEvents({req_header}, opts);
+  CHECK(!header_only.has_turn_start && header_only.has_request_header);
+  const auto both = dsh::ui::SessionViewProjector::projectEvents({turn_start, req_header}, opts);
+  CHECK(both.has_turn_start && both.has_request_header);
+
+  // 索引摘要 + 尾窗合并：request/header 仅在前序轮次时仍保留置位，不被尾窗投影清零
+  const auto tmp_dir = std::filesystem::temp_directory_path() / "dsh_projector_sticky_flags_test";
+  std::error_code rm_ec;
+  std::filesystem::remove_all(tmp_dir, rm_ec);
+  {
+    dsh::compat::SessionStore store(tmp_dir);
+    dsh::compat::SessionHeader header;
+    header.id = "projector-sticky-flags";
+    header.cwd = "E:/ws";
+    header.created_at_ms = 1000;
+    std::vector<dsh::compat::SessionEvent> events;
+    events.push_back(turn_start);
+    events.push_back(parseLine(R"({"seq":1,"type":"request/header","time":1700000001100,"data":{"header":{"config":{"provider":"deepseek","model":"deepseek-chat"},"tools":[]}}})"));
+    events.push_back(parseLine(R"({"seq":2,"type":"user/message","time":1700000001200,"surfaceOp":"append","data":{"role":"user","content":[{"type":"text","text":"first"}]}})"));
+    events.push_back(parseLine(R"({"seq":3,"type":"turn/end","time":1700000001300,"data":{"turn":1}})"));
+    events.push_back(parseLine(R"({"seq":4,"type":"turn/start","time":1700000010000,"data":{"turn":2}})"));
+    events.push_back(parseLine(R"({"seq":5,"type":"user/message","time":1700000010100,"surfaceOp":"append","data":{"role":"user","content":[{"type":"text","text":"second"}]}})"));
+    events.push_back(parseLine(R"({"seq":6,"type":"turn/end","time":1700000010200,"data":{"turn":2}})"));
+    auto created = store.createSession(header, events);
+    CHECK(created.ok());
+    if (created.ok()) {
+      auto indexed_opts = opts;
+      indexed_opts.max_materialized_turns = 1;
+      indexed_opts.min_materialized_turns = 1;
+      indexed_opts.short_session_max_turns = 1;
+      indexed_opts.include_trajectory = false;
+      auto indexed = dsh::ui::SessionViewProjector::projectIndexedLogFile(store, created.value().logPath(), indexed_opts);
+      CHECK(indexed.ok());
+      if (indexed.ok()) {
+        CHECK(indexed.value().view.has_turn_start);
+        CHECK(indexed.value().view.has_request_header);
+      }
+      auto full_opts = indexed_opts;
+      full_opts.max_materialized_turns = 0;
+      auto full = dsh::ui::SessionViewProjector::projectIndexedLogFile(store, created.value().logPath(), full_opts);
+      CHECK(full.ok());
+      if (full.ok()) {
+        CHECK(full.value().view.has_turn_start);
+        CHECK(full.value().view.has_request_header);
+      }
+      created.value().close();
+    }
+  }
+  std::filesystem::remove_all(tmp_dir, rm_ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1175,6 +1313,7 @@ int main() {
   testPtcShellSubCallVariants();
   testShellStatuslessExitAndBackgroundContracts();
   testDurablePrunerProjectionRegression();
+  testStickyTurnAndRequestHeaderFlags();
   {
     // environment/change 非 surface：全量投影与轻量摘要/尾窗投影都保留最后一个 id，不进入 transcript 展示。
     dsh::compat::SessionEvent first{"environment/change", 0, 100, {{"id", "env-first"}}};

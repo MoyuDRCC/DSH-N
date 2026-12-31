@@ -2,10 +2,12 @@
 #include "ui/views/chat/chat_process_view_internal.h"
 
 #include "base/time_utils.h"
+#include "base/utf.h"
 #include "ui/model/process_grouper.h"
 #include "ui/model/secret_text_masker.h"
 #include "ui/model/tool_card_projector.h"
 #include "ui/theme/dsh_icons.h"
+#include "ui/theme/failure_copy.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/views/chat/action_card_view.h"
 #include "ui/views/chat/chat_context_view.h"
@@ -522,8 +524,17 @@ void renderModelRetryItem(const std::shared_ptr<AppController>& ctrl,
 
     renderAnimatedDisclosure(!item.collapsed, [&]() {
       const float detail_lh = 18.f + (secondary_fs - 13.f);
-      // 脱敏与本地化文案已在投影层通过 formatFailureMessage 统一完成
-      const std::wstring& reason_w = item.body;
+      // 有失败码时按表内经 tr 渲染原因+下一步，原始诊断仅在规则允许时另起一行直出（不翻译）
+      std::wstring reason_w = item.body;
+      if (!item.error_code.empty()) {
+        const std::string code = utf::wideToUtf8(item.error_code);
+        reason_w = failureCopyWithTr(
+            [ctrl](const wchar_t* zh, const wchar_t* en) { return ctrl->tr(zh, en); }, code,
+            ctrl->config().language);
+        if (failureCopyRule(code).diagnostic && !item.error_message.empty()) {
+          reason_w += L"\n" + item.error_message;
+        }
+      }
       el::ui::Column(el::Mod().fillMaxWidth().padding(22.f + delta, 3.f, 0.f, 2.f).gapSize(4.f), [&]() {
         if (item.retry_delay_ms > 0) {
           el::ui::Row(el::Mod().fillMaxWidth().gapSize(4.f).alignItems(el::Align::Center), [&]() {

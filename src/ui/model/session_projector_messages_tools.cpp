@@ -147,6 +147,13 @@ void SessionViewProjector::handleToolResultEvent(const compat::SessionEvent& ev)
       }
       ToolCardProjector::attachToolResult(joined_out, tool_msg.is_error || ev.data.contains("error"),
                                           meta_ptr, opts_.workspace_utf8, target);
+      // tool/result.error 结构化保留 name/code/reason：Auto 未执行为单一真源，旧日志缺该对象时仍按 summary 前缀兜底
+      if (ev.data.contains("error") && ev.data["error"].is_object()) {
+        const auto& err = ev.data["error"];
+        target.tool_error_name = utf::utf8ToWide(safeJsonStr(err, "name"));
+        target.tool_error_code = utf::utf8ToWide(safeJsonStr(err, "code"));
+        target.tool_error_reason = utf::utf8ToWide(safeJsonStr(err, "reason"));
+      }
       if (target.tool_name == L"run_code" || target.tool_name == L"cua_run_code") {
         ptc_agg_.settleParent(cid);
       }

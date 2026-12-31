@@ -6,6 +6,7 @@
 #include "ui/model/secret_text_masker.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/motion_primitives.h"
+#include "ui/theme/failure_copy.h"
 #include "ui/views/chat/action_card_view.h"
 #include "ui/views/chat/chat_user_image.h"
 #include "ui/views/chat/chat_context_view.h"
@@ -826,6 +827,17 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
 
       case ChatDisplayItem::Kind::TurnError: {
         // 10px 槽位居中 6px 红点 + 红 600 标题 + 次级灰 400 正文（错误码不再作为 chip 挤占行宽）
+        // 有失败码时取表内 zh/en 原文经 tr 渲染原因+下一步；原始诊断按规则决定是否另起一行直出
+        std::wstring display_body = item.body;
+        if (!item.error_code.empty()) {
+          const std::string code = utf::wideToUtf8(item.error_code);
+          display_body = failureCopyWithTr(
+              [ctrl](const wchar_t* zh, const wchar_t* en) { return ctrl->tr(zh, en); }, code,
+              ctrl->config().language);
+          if (failureCopyRule(code).diagnostic && !item.error_message.empty()) {
+            display_body += L"\n" + item.error_message;
+          }
+        }
         const float line_h = 20.f + (secondary_fs - 13.f);
 
         el::FontSpec title_f = el::Tok::font(el::Tk::kFontBase);
@@ -837,10 +849,10 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
 
         const float title_w = std::ceil(el::shaper().measure(item.title, title_f, el::kInfinity, false).width);
         const float body_w =
-            item.body.empty() ? 0.f : std::ceil(el::shaper().measure(item.body, body_f, el::kInfinity, false).width);
+            display_body.empty() ? 0.f : std::ceil(el::shaper().measure(display_body, body_f, el::kInfinity, false).width);
         const float avail_w = std::max(120.f, content_w - 10.f - 8.f);
-        const bool inline_single_line = !item.body.empty() &&
-                                        item.body.find(L'\n') == std::wstring::npos &&
+        const bool inline_single_line = !display_body.empty() &&
+                                        display_body.find(L'\n') == std::wstring::npos &&
                                         (title_w + 6.f + body_w + 8.f <= avail_w);
 
         el::ui::Row(
@@ -860,21 +872,21 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
                     quote_meta.kind = QuoteSourceKind::Detail;
                     quote_meta.turn_key = std::to_wstring(item.turn);
                     quote_meta.message_id = quote_meta.site_id;
-                    emitChatText(item.body, secondary_fs, el::Tk::kColorTextSecondary, 400, false, false, true,
+                    emitChatText(display_body, secondary_fs, el::Tk::kColorTextSecondary, 400, false, false, true,
                                  el::Mod().growWeight(1.f), line_h, std::move(quote_meta));
                   } else {
                     emitChatText(item.title, secondary_fs, el::Tk::kColorDanger, 600, false, false, true,
                                  el::Mod().growWeight(1.f), line_h);
                   }
                 });
-                if (!inline_single_line && !item.body.empty()) {
+                if (!inline_single_line && !display_body.empty()) {
                   ChatTextQuoteMeta quote_meta;
                   quote_meta.enabled = true;
                   quote_meta.site_id = L"detail:error:" + std::to_wstring(item.stable_id);
                   quote_meta.kind = QuoteSourceKind::Detail;
                   quote_meta.turn_key = std::to_wstring(item.turn);
                   quote_meta.message_id = quote_meta.site_id;
-                  emitChatText(item.body, secondary_fs, el::Tk::kColorTextSecondary, 400, false, false, true,
+                  emitChatText(display_body, secondary_fs, el::Tk::kColorTextSecondary, 400, false, false, true,
                                el::Mod().fillMaxWidth(), line_h, std::move(quote_meta));
                 }
               });

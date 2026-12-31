@@ -303,8 +303,8 @@ void renderComposerPresetSeat(const std::shared_ptr<AppController>& ctrl,
                 bf.weight = 400;
                 bf.lineHeight = 18.f;
                 el::ui::TextProps bp{
-                    ctrl->tr(L"会话模式会影响工具调用、工作方式等，执行任务可选用「智能体模式」，聊天和日常搜索可用「聊天模式」。",
-                             L"The mode sets the agent's tools and how it works. Use Agent Mode to carry out tasks, or Chat mode for conversation and everyday search."),
+                    ctrl->tr(L"编写代码、撰写文档或分析数据请选择「智能体模式」。提问和联网搜索可用「聊天模式」。",
+                             L"Choose Agent Mode to write code, draft documents, or analyze data. Use Chat mode for questions and web searches."),
                     el::Tk::kFontBase, el::Tk::kColorTextSecondary};
                 bp.fontSpec = &bf;
                 bp.wrap = true;

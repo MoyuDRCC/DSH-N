@@ -683,3 +683,94 @@
 1	~/.local/bin/dsh 已被其他文件占用，请手动移除后再安装	~/.local/bin/dsh is occupied by another file; remove it first	src/ui/views/settings/settings_general_controls.cpp:714
 1	」占用	”	src/ui/views/settings/settings_shortcuts_modal.cpp:472
 1	• .dshn 安装包（推荐）：由 dsh_cli --plugins pack 打包的零依赖 ZIP 安装包，支持原生可执行程序（runtime.type="native"）、WebView 主页面/侧栏、MCP 工具、技能与命令，安装或升级时自动保留配置与数据。\\n• 本地扩展包目录：包含 plugin.json 的目录，安装后复制至 $DSH_HOME/plugins/<id>。\\n• 官方按需或隐藏插件：可直接输入插件 ID 或包名，例如 subagent-claude-code、subagent-codex、@deepseek-ai/dsh-experimental-ralph-bundle。	• .dshn package (recommended): self-contained ZIP archive built with dsh_cli --plugins pack, supporting native binaries (runtime.type="native"), WebView pages/dock tabs, MCP tools, skills, and commands.\\n• Local bundle folder: directory containing plugin.json, copied to $DSH_HOME/plugins/<id>.\\n• Official plugins: enter an ID or package name such as subagent-claude-code, subagent-codex, or @deepseek-ai/dsh-experimental-ralph-bundle.	src/ui/views/plugins/plugin_install_modals.cpp:387
+1	请先在插件中心启用「自动」插件	Enable the Auto plugin in Plugins before selecting 'auto'	ui/state/app_controller_commands
+1	确认切换	Confirm	ui/views/chat/composer_dock_command_popup
+1	编写代码、撰写文档或分析数据请选择「智能体模式」。提问和联网搜索可用「聊天模式」。	Choose Agent Mode to write code, draft documents, or analyze data. Use Chat mode for questions and web searches.	ui/views/chat/composer_preset_notice
+1	开启后，显示轨迹、本轮代码差异，可选择完整的会话模式切换	Shows trajectory, code diffs, and all session modes	ui/views/settings/settings_general_view
+1	会话模式	Session modes	ui/views/settings/settings_presets_view
+1	选择新任务的默认模式。有多个模式可选时，你可以在发送第一条消息前切换。	Choose the default mode for new tasks. If several modes are available, you can switch before sending the first message.	ui/views/settings/settings_presets_view
+1	无法保存聊天模式设置，请重试	Could not save the Chat mode setting. Try again.	ui/views/settings/settings_presets_view
+1	请先选择其他默认模式，再关闭聊天模式	Choose another default mode before turning off Chat.	ui/views/settings/settings_presets_view
+1	启用后，可在新任务中选择聊天模式。	When enabled, you can select Chat mode for new tasks.	ui/views/settings/settings_presets_view
+1	启用传统模式（原标准模式）	Enable legacy mode (formerly Standard mode)	ui/views/settings/settings_presets_view
+1	无法保存传统模式设置，请重试	Could not save the legacy mode setting. Try again.	ui/views/settings/settings_presets_view
+1	启用后，可在新任务中选择传统模式。	When enabled, you can select Legacy mode for new tasks.	ui/views/settings/settings_presets_view
+1	让 Agent 创建会话模式	Let the agent create a session mode	ui/views/settings/settings_presets_view
+1	选择新任务使用的会话模式	Choose the session mode for your new task	ui/views/settings/settings_presets_view
+1	确认启用自动权限（实验）？	Enable Auto permission (experimental)?	ui/views/chat/auto_permission_confirm
+1	开启自动模式后，模型发出的命令不会向你请求确认，而是先由独立的模型审查并自动拦截危险操作，通过的命令会直接执行。自动审查并非万无一失，仍可能漏掉危险操作。	With Auto mode enabled, commands from the model run without asking for your confirmation. Instead, a separate model reviews them first and automatically blocks dangerous ones, while allowed commands run directly. Automated review isn’t foolproof and can still miss unsafe actions.	ui/views/chat/auto_permission_confirm
+1	使用与对话相同的模型会增加 30%–40% 的 token 花销	Using the same model as the conversation adds 30–40% in token costs	ui/views/chat/auto_permission_confirm
+1	启用自动模式	Enable Auto	ui/views/chat/auto_permission_confirm
+1	与对话相同	Same as conversation	ui/views/chat/auto_permission_confirm
+1	默认辅助模型	Default auxiliary model	ui/views/chat/auto_permission_confirm
+1	审查模型：	Review model:	ui/views/chat/auto_permission_confirm
+1	自动审核已拦截	Denied by auto-review	ui/views/chat/auto_review_copy
+1	已停止：同回复其他调用被拒	Stopped: another call was denied	ui/views/chat/auto_review_copy
+1	用户已拒绝	Rejected by user	ui/views/chat/auto_review_copy
+1	审查失败	Auto review failed	ui/views/chat/auto_review_copy
+1	自动审核不可用	Auto review unavailable	ui/views/chat/auto_review_copy
+1	自动模式未授权此次操作	Auto mode did not authorize this action	ui/views/chat/auto_review_copy
+1	原因未知	Unknown cause	ui/views/chat/auto_review_copy
+1	自动模式允许了此调用，但拒绝了同一回复中的其他调用，因此工具未执行。	Auto mode allowed this call but rejected another call in the same response, so the tool was not executed.	ui/views/chat/auto_review_copy
+1	自动模式允许了此调用，但拒绝了同一回复中的其他调用，因此工具未执行。{reason}	Auto mode allowed this call but rejected another call in the same response, so the tool was not executed. {reason}	ui/views/chat/auto_review_copy
+1	自动授权无法运行，用户拒绝了此调用，因此工具未执行。原因：{cause}	Auto authorization couldn't run and the user rejected this call, so the tool was not executed. Cause: {cause}	ui/views/chat/auto_review_copy
+1	自动授权无法检查此调用，因此工具未执行。原因：{cause}	Auto authorization couldn't check this call, so the tool was not executed. Cause: {cause}	ui/views/chat/auto_review_copy
+1	尚未配置 API 密钥	No API key is set	ui/theme/failure_copy
+1	请在「设置 → 模型」中添加，或改选其他可用模型	Add one in Settings → Models, or choose another available model	ui/theme/failure_copy
+1	API 密钥格式不正确	The API key is malformed	ui/theme/failure_copy
+1	请在「设置 → 模型」中重新填写	Enter it again in Settings → Models	ui/theme/failure_copy
+1	API 密钥无效或没有权限	The API key is invalid or lacks permission	ui/theme/failure_copy
+1	请在「设置 → 模型」中检查密钥和 API 地址	Check the key and base URL in Settings → Models	ui/theme/failure_copy
+1	需要登录 DeepSeek 账号	Sign-in to a DeepSeek account is required	ui/theme/failure_copy
+1	请登录后重新发送；如已登录，请检查 API 地址	Sign in and send again; if you are signed in, check the base URL	ui/theme/failure_copy
+1	DeepSeek 账号登录已失效	Your DeepSeek sign-in has expired	ui/theme/failure_copy
+1	请重新登录后再发送	Sign in again, then resend	ui/theme/failure_copy
+1	API 余额或额度已用完	The API balance or quota is used up	ui/theme/failure_copy
+1	请到模型服务商处充值，或改选其他模型	Top up with the model provider, or choose another model	ui/theme/failure_copy
+1	DeepSeek 账号没有可用余额	Your DeepSeek account has no balance available	ui/theme/failure_copy
+1	请充值后重新发送，或改选其他模型	Top up and send again, or choose another model	ui/theme/failure_copy
+1	连接模型服务失败	Could not connect to the model service	ui/theme/failure_copy
+1	请检查网络、代理或安全软件后重试	Check your network, proxy, or security software, then try again	ui/theme/failure_copy
+1	模型服务长时间没有响应	The model service stopped responding	ui/theme/failure_copy
+1	请稍后重试	Try again later	ui/theme/failure_copy
+1	模型回复中途断开	The reply was cut off	ui/theme/failure_copy
+1	请重试	Try again	ui/theme/failure_copy
+1	请求太频繁	Too many requests	ui/theme/failure_copy
+1	请稍等片刻后重试	Wait a moment, then try again	ui/theme/failure_copy
+1	模型服务暂时出错	The model service had a temporary error	ui/theme/failure_copy
+1	模型没有返回内容	The model returned no content	ui/theme/failure_copy
+1	模型生成的工具参数有误	The model produced invalid tool arguments	ui/theme/failure_copy
+1	模型服务返回了无法识别的内容	The model service returned an unreadable response	ui/theme/failure_copy
+1	请重新发送；多次出现时，请检查 API 地址	Send again; if it keeps happening, check the base URL	ui/theme/failure_copy
+1	模型服务返回了错误	The model service returned an error	ui/theme/failure_copy
+1	请重新发送，或改选其他模型	Send again, or choose another model	ui/theme/failure_copy
+1	当前模型的提供商不可用	This model’s provider is unavailable	ui/theme/failure_copy
+1	请改选其他模型	Choose another model	ui/theme/failure_copy
+1	找不到当前模型	This model could not be found	ui/theme/failure_copy
+1	当前版本不支持这个模型	This version does not support the model	ui/theme/failure_copy
+1	这个模型需要更新版本的 DeepSeek Harness	This model needs a newer version of DeepSeek Harness	ui/theme/failure_copy
+1	请升级，或改选其他模型	Upgrade, or choose another model	ui/theme/failure_copy
+1	当前模型不支持所选的推理等级	This model does not support the selected reasoning effort	ui/theme/failure_copy
+1	请重新选择推理等级	Choose another effort level	ui/theme/failure_copy
+1	当前模型的配置有误	This model is misconfigured	ui/theme/failure_copy
+1	请在「设置 → 模型」中检查	Check it in Settings → Models	ui/theme/failure_copy
+1	对话内容超出模型的长度上限	The conversation exceeds the model’s context limit	ui/theme/failure_copy
+1	请用 /compact 压缩后重新发送，或新建会话	Run /compact and send again, or start a new session	ui/theme/failure_copy
+1	切换模型前压缩对话失败	Compacting the conversation for the new model failed	ui/theme/failure_copy
+1	请重新发送，或选择上下文更长的模型	Send again, or choose a model with a larger context window	ui/theme/failure_copy
+1	内容未通过 DeepSeek 安全审核	DeepSeek’s content safety review declined this request	ui/theme/failure_copy
+1	请修改后重新发送	Edit your message and send again	ui/theme/failure_copy
+1	当前模型无法处理对话中的部分内容（如图片）	This model cannot process some of the content, such as images	ui/theme/failure_copy
+1	图片上传失败	The image upload failed	ui/theme/failure_copy
+1	请重新发送	Send again	ui/theme/failure_copy
+1	对话中的图片过多	The conversation has too many images	ui/theme/failure_copy
+1	请减少图片，或新建会话	Remove some images, or start a new session	ui/theme/failure_copy
+1	模型服务无法处理这次请求	The model service could not process this request	ui/theme/failure_copy
+1	请改选其他模型，或新建会话	Choose another model, or start a new session	ui/theme/failure_copy
+1	DeepSeek Harness 内部出错	DeepSeek Harness hit an internal error	ui/theme/failure_copy
+1	请重新发送；多次出现时，请反馈并附上详情	Send again; if it keeps happening, report it with the details	ui/theme/failure_copy
+1	DSH 进程在本轮完成前退出（例如被强制结束、崩溃或关闭超时），重新启动后本轮已中止。未完成的工具调用结果未知。	The DSH process exited before this turn finished.	ui/theme/failure_copy
+1	登录信息已失效，请重新登录 DeepSeek。	Session expired. Please sign in to DeepSeek again.	ui/theme/failure_copy
+1	模型服务拒绝了请求（HTTP {status}）	The model service rejected the request (HTTP {status})	ui/theme/failure_copy
+1	请检查 API 地址和模型	Check the base URL and model	ui/theme/failure_copy
+1	自动模式不可用，因此此调用未执行。	Auto mode is not available, so this call was not executed.	ui/views/chat/auto_review_copy

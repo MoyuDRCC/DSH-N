@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 #include "ui/views/chat/composer_dock_view_internal.h"
+#include "ui/views/chat/auto_permission_confirm.h"
 
 namespace dsh::ui {
 
@@ -225,7 +226,7 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
     el::ui::DialogProps dp;
     dp.width = 440.f;
     dp.title = is_full ? ctrl->tr(L"切换到完全权限", L"Switch to Full access")
-                       : ctrl->tr(L"启用自动权限模式", L"Enable Auto permission mode");
+                       : autoPermissionConfirmTitle(*ctrl);
     dp.onClose = [confirm_perm, confirm_ack]() mutable {
       confirm_perm.set({});
       confirm_ack.set(false);
@@ -233,20 +234,28 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
     el::ui::Dialog(
         dp,
         [&]() {
-          el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
-            renderDockLabel(
-                is_full
-                    ? ctrl->tr(L"完全权限会关闭沙箱隔离与命令审批，Agent 可直接读写工作区外文件并执行任意系统命令。",
-                               L"Full access disables sandboxing and command approvals; the agent can access files and run commands across your system.")
-                    : ctrl->tr(L"自动权限模式会在工具调用执行前，由审查模型按整条回复统一审查：任一调用被拒绝时，该回复的所有调用都不会执行；仅审查失败时会询问你一次。整条回复都是安全调用时默认跳过审查，可在插件设置中关闭。自动审查并非万无一失，仍可能漏掉危险操作。",
-                               L"Auto permission mode reviews each response's tool calls together before they run: if it denies any call, none of the response's calls runs, and you are asked only once when the review fails. A response whose calls are all safe skips review by default; turn this off in the plugin settings. Automated review is not foolproof and can still miss unsafe actions."),
-                13.f, el::Tk::kColorTextSecondary, 400, el::Tk::kFontBase, false, el::Mod().fillMaxWidth());
-            el::ui::CheckboxProps cbp;
-            cbp.checked = confirm_ack.get();
-            cbp.label = ctrl->tr(L"我了解上述风险并确认切换", L"I understand the risks and want to proceed");
-            cbp.onChange = [confirm_ack](bool v) mutable { confirm_ack.set(v); };
-            el::ui::Checkbox(cbp);
-          });
+          if (is_full) {
+            el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
+              renderDockLabel(
+                  ctrl->tr(L"完全权限会关闭沙箱隔离与命令审批，Agent 可直接读写工作区外文件并执行任意系统命令。",
+                           L"Full access disables sandboxing and command approvals; the agent can access files and run commands across your system."),
+                  13.f, el::Tk::kColorTextSecondary, 400, el::Tk::kFontBase, false, el::Mod().fillMaxWidth());
+              el::ui::CheckboxProps cbp;
+              cbp.checked = confirm_ack.get();
+              cbp.label = ctrl->tr(L"我了解上述风险并确认切换", L"I understand the risks and want to proceed");
+              cbp.onChange = [confirm_ack](bool v) mutable { confirm_ack.set(v); };
+              el::ui::Checkbox(cbp);
+            });
+          } else {
+            renderAutoPermissionConfirmContent(
+                ctrl, confirm_ack.get(), [confirm_ack](bool v) mutable { confirm_ack.set(v); },
+                [ctrl, confirm_perm, confirm_ack, finishAndFocus]() mutable {
+                  confirm_perm.set({});
+                  confirm_ack.set(false);
+                  finishAndFocus(true);
+                  ctrl->openPluginsPage("auto-review");
+                });
+          }
         },
         true,
         [&]() {
@@ -260,7 +269,7 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
             };
             el::ui::Button(cancel_btn);
             el::ui::ButtonProps ok_btn;
-            ok_btn.label = ctrl->tr(L"确认切换", L"Confirm");
+            ok_btn.label = is_full ? ctrl->tr(L"确认切换", L"Confirm") : autoPermissionConfirmEnable(*ctrl);
             ok_btn.type = is_full ? el::ui::ButtonType::Danger : el::ui::ButtonType::Primary;
             ok_btn.size = el::ControlSize::Sm;
             ok_btn.disabled = !confirm_ack.get();
