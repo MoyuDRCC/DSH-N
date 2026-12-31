@@ -242,7 +242,10 @@ public:
       std::string preview = out.output;
       if (!preview.empty() && preview.back() != '\n') preview.push_back('\n');
       preview += "[wait_reason: " + out.wait_reason + "]";
-      handle->complete(code, std::move(preview));
+      // 终态原因与上游 terminal 任务一致：仍在会话内时是等待原因，会话退出后是退出状态。
+      const std::string detail = out.alive ? "wait: " + out.wait_reason
+                                            : "session exited: " + std::to_string(out.exit_code);
+      handle->complete(code, std::move(preview), detail);
       self->notifyUi();
     }).detach();
 

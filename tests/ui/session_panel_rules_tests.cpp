@@ -104,7 +104,10 @@ void testCanonicalSectionsAndStatuses() {
       CHECK(sub->rows[1].status == SessionActivityStatus::Done && sub->rows[1].clickable);
       CHECK(sub->rows[2].status == SessionActivityStatus::Done && sub->rows[2].duration_ms == 83000);
       CHECK(sub->rows[3].status == SessionActivityStatus::Inactive);  // 子智能体无 failed 状态
-      CHECK(sub->activity && sub->rows[0].detail == L"扫描");
+      CHECK(sub->activity && sub->rows[0].detail.empty());
+      // 嵌套子智能体悬停显示祖先路径；直接子代理没有 From。
+      CHECK(sub->rows[0].hover_detail == L"名称：child-running");
+      CHECK(sub->rows[1].hover_detail == L"名称：grandchild\n来自：child-done");
     }
   CHECK(hasIslandPart(snap, "subagents"));
   CHECK(snap.island_parts[0].active_count == 1);  // 只计 running/attention
@@ -113,7 +116,7 @@ void testCanonicalSectionsAndStatuses() {
   CHECK(side && side->rows.size() == 2);
   if (side) {
     CHECK(side->rows[0].status == SessionActivityStatus::Attention);
-    CHECK(side->rows[0].status_text == L"待审批");
+    CHECK(side->rows[0].status_text.empty());  // 悬停统一使用通用「需要处理」
     CHECK(side->rows[1].status == SessionActivityStatus::Running);
   }
   CHECK(hasIslandPart(snap, "sidechat"));
@@ -285,7 +288,7 @@ void testStoppingJobMapping() {
     const auto& row = sec->rows[0];
     CHECK(row.status == SessionActivityStatus::Running);
     CHECK(row.status_text == L"正在停止");
-    CHECK(row.time.kind == ActivityTimeKind::Label && row.time.label == L"正在停止");
+    CHECK(row.time.kind == ActivityTimeKind::Timestamp && row.time.at_ms == 1000);
     CHECK(!row.may_stop && row.fold_weight == 1.0 && row.has_output);
     CHECK(row.status_text != L"运行中");
   }
@@ -333,21 +336,16 @@ void testForgeChangeRequests() {
 }
 
 void testSidechatPendingLabels() {
-  struct Case { const char* kind; const wchar_t* zh; const wchar_t* en; };
-  const Case cases[] = {{"approval", L"待审批", L"Awaiting approval"},
-                        {"plan", L"计划待审", L"Plan review"},
-                        {"question", L"待回答", L"Awaiting reply"}};
-  for (const auto& c : cases) {
-    SessionListRow s; s.id = "side"; s.origin = "side"; s.parent_session_id = "root"; s.pending_interaction = c.kind;
+  const char* kinds[] = {"approval", "plan", "question"};
+  for (const char* kind : kinds) {
+    SessionListRow s; s.id = "side"; s.origin = "side"; s.parent_session_id = "root"; s.pending_interaction = kind;
     std::vector<SessionListRow> rows{s};
     SessionActivityInputs in; in.session_id = "root"; in.all_sessions = &rows; in.sidechat_enabled = true;
-    const auto zh = buildSessionPanelSnapshot(in);
-    const auto* sec = findSection(zh, "sidechat");
-    CHECK(sec && sec->rows.size() == 1 && sec->rows[0].status_text == c.zh);
-    in.english = true;
-    const auto english = buildSessionPanelSnapshot(in);
-    const auto* en = findSection(english, "sidechat");
-    CHECK(en && en->rows.size() == 1 && en->rows[0].status_text == c.en);
+    const auto snap = buildSessionPanelSnapshot(in);
+    const auto* sec = findSection(snap, "sidechat");
+    // 上游不对 Attention 行覆盖细分文案，悬停统一回退通用「需要处理」。
+    CHECK(sec && sec->rows.size() == 1 && sec->rows[0].status == SessionActivityStatus::Attention);
+    CHECK(sec && sec->rows[0].status_text.empty());
   }
 }
 

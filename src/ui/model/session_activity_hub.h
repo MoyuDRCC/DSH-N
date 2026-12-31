@@ -71,6 +71,8 @@ struct SessionPanelRow {
   int exit_code = 0;            // 后台任务退出码（状态行/展开面板展示）
   int64_t duration_ms = 0;      // 有已计算耗时但无绝对起点的来源（如子智能体）
   int64_t total_tokens = 0;
+  bool has_duration = false;    // 是否有已计算耗时（允许值为 0）
+  bool has_tokens = false;      // 是否有用量数据（允许值为 0）
   double fold_weight = 1.0;     // 权重缺省 1；已结束 jobs 为 0
 };
 
@@ -106,6 +108,8 @@ struct SessionJobSummary {
   std::wstring command;
   std::string description;         // 上游 job.description：非空时作为行标题/悬停标题
   std::string kind;                // 任务类型（bash/pwsh/ssh/terminal/subagent），用于兜底悬停标题
+  std::string progress;            // 上游 JobView.progress：实时进度行（运行中）
+  std::string detail;              // 上游 JobView.detail：终态原因（结算后）
   SessionJobState state = SessionJobState::Running;
   int exit_code = 0;
   int64_t started_at_ms = 0;

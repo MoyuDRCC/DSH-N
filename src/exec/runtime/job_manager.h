@@ -41,6 +41,9 @@ struct JobView {
   std::string cwd;
   JobLifecycle lifecycle = JobLifecycle::Running;
   int exit_code = 0;
+  // 生产者提供的实时进度行（结算时清空）与终态原因（仅结算后有效），对应上游 JobView.progress/detail。
+  std::string progress;
+  std::string detail;
   int64_t started_at_ms = 0;
   int64_t finished_at_ms = 0;
   std::string combined_output_preview;
@@ -66,7 +69,9 @@ class VirtualJobHandle {
 public:
   void appendStdout(std::string_view chunk);
   void appendStderr(std::string_view chunk);
-  void complete(int exit_code, std::string preview = {});
+  // 生产者可在运行期间更新进度行；complete 可携带终态原因。
+  void updateProgress(std::string line);
+  void complete(int exit_code, std::string preview = {}, std::string detail = {});
   std::stop_token stopToken() const noexcept { return stop_src_.get_token(); }
   void requestCancel() noexcept;
   bool isRunning() const noexcept;
@@ -74,7 +79,8 @@ public:
   bool waitForExit(int64_t timeout_ms, std::stop_token caller_stop) const;
   RingStreamBuffer& stdoutBuffer() noexcept { return stdout_buf_; }
   RingStreamBuffer& stderrBuffer() noexcept { return stderr_buf_; }
-  void setOnCompleteCallback(std::function<void(int, std::string)> cb);
+  void setOnProgressCallback(std::function<void(std::string)> cb);
+  void setOnCompleteCallback(std::function<void(int, std::string, std::string)> cb);
 
 private:
   mutable std::mutex mu_;
@@ -85,7 +91,9 @@ private:
   bool running_ = true;
   int exit_code_ = 0;
   std::string preview_;
-  std::function<void(int, std::string)> on_complete_;
+  std::string detail_;
+  std::function<void(std::string)> on_progress_;
+  std::function<void(int, std::string, std::string)> on_complete_;
 };
 
 // 前后台统一后台作业管理器（支持前台命令超时零拷贝无缝提升为后台 Job 及进程内后台任务）
@@ -134,11 +142,13 @@ public:
   std::vector<JobView> listJobs(std::string_view session_id = {}) const;
   Result<JobView> killJob(std::string_view job_id,
                           std::string_view caller_session_id = {},
-                          bool* out_was_running = nullptr);
+                          bool* out_was_running = nullptr,
+                          std::string_view reason = {});
   // 请求停止并立即返回 Stopping；进程真正退出后由完成回调把状态收口为 Canceled/Failed。
   Result<JobView> requestStopJob(std::string_view job_id,
                                  std::string_view caller_session_id = {},
-                                 bool* out_was_running = nullptr);
+                                 bool* out_was_running = nullptr,
+                                 std::string_view reason = {});
   // 只读尾窗：不推进 readOutput 游标、不触发 output_read_hook；更早输出用 truncated 表示。
   Result<JobOutputChunk> peekOutputTail(std::string_view job_id,
                                         size_t max_bytes,
@@ -155,6 +165,7 @@ private:
     std::shared_ptr<VirtualJobHandle> vjob;
     uint64_t out_cursor = 0;
     uint64_t err_cursor = 0;
+    std::string stop_reason;   // 停止请求携带的原因，结算时并入被杀任务的 detail
   };
 
   void notifyStateChanged(std::string_view session_id);

@@ -163,6 +163,7 @@ nlohmann::json jobViewOutputSchema() {
           {"label", {{"type", "string"}}},
           {"status", {{"type", "string"},
                       {"enum", nlohmann::json::array({"running", "stopping", "completed", "killed", "failed"})}}},
+          {"progress", {{"type", "string"}}},
           {"detail", {{"type", "string"}}},
           {"startedAt", {{"type", "integer"}}},
           {"finishedAt", {{"type", "integer"}}},
@@ -181,8 +182,10 @@ nlohmann::json jobViewToProgramJson(const JobView& j) {
       {"startedAt", j.started_at_ms},
   };
   if (!j.isRunning()) {
-    obj["detail"] = "exit code " + std::to_string(j.exit_code);
+    obj["detail"] = j.detail.empty() ? "exit code " + std::to_string(j.exit_code) : j.detail;
     if (j.finished_at_ms > 0) obj["finishedAt"] = j.finished_at_ms;
+  } else if (!j.progress.empty()) {
+    obj["progress"] = j.progress;
   }
   return obj;
 }
@@ -816,7 +819,7 @@ public:
           {"status", status},
           {"cause", chunk.view.wasCanceled() ? "kill" : "producer"},
           {"producerReported", true},
-          {"detail", "exit code: " + std::to_string(chunk.view.exit_code)},
+          {"detail", chunk.view.detail.empty() ? "exit code: " + std::to_string(chunk.view.exit_code) : chunk.view.detail},
       };
       ctx.emit_session_event("job/settled", std::move(ev));
     }
@@ -942,7 +945,7 @@ public:
     const std::string jid = args.value("job_id", std::string{});
     const std::string reason = args.value("reason", std::string{});
     bool was_running = false;
-    auto res = BackgroundJobManager::shared().killJob(jid, ctx.session_id, &was_running);
+    auto res = BackgroundJobManager::shared().killJob(jid, ctx.session_id, &was_running, reason);
     if (!res) return {res.error().message, true};
     if (was_running && ctx.emit_session_event) {
       const auto& view = res.value();

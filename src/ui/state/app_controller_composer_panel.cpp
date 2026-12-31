@@ -163,7 +163,6 @@ std::vector<SubagentSpawnRecord> buildSubagentCatalog(
       if (timing.descriptor_seen) rec.running = (row != nullptr && row->running_bg) || timing.has_active;
       else if (row != nullptr) rec.running = row->running_bg;
       if (rec.role_title.empty() && !ds.title.empty()) rec.role_title = utf::utf8ToWide(ds.title);
-      if (rec.name.empty() && !ds.title.empty()) rec.name = utf::utf8ToWide(ds.title);
     }
   }
   // external 是外部代理的静态目录项：固定 Inactive，不携带运行统计，也不展开其子链。
@@ -371,6 +370,8 @@ SessionPanelSnapshot AppController::buildActiveSessionPanelSnapshot() {
       summary.command = utf::utf8ToWide(j.command);
       summary.description = j.description;
       summary.kind = j.kind;
+      summary.progress = j.progress;
+      summary.detail = j.detail;
       summary.state = state;
       summary.exit_code = j.exit_code;
       summary.started_at_ms = j.started_at_ms;

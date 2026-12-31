@@ -141,14 +141,17 @@ void renderActivityHoverCardContent(const std::shared_ptr<AppController>& ctrl,
                                     const SessionPanelSection& sec,
                                     const SessionPanelRow& row,
                                     const std::wstring& trail_label) {
+  const ActivityTranslator tr_fn = [ctrl](const wchar_t* zh, const wchar_t* en) {
+    return std::wstring(ctrl->tr(zh, en));
+  };
   // 后台任务悬停标题优先 description，缺省用本地化类型名；列表行标题仍可能是完整命令。
   const std::wstring& hover_title =
       (sec.id == "background-jobs" && !row.hover_title.empty()) ? row.hover_title : row.title;
-  el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
+  el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
     el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
-    tf.size = 13.f;
-    tf.lineHeight = 18.f;
-    tf.weight = 500;
+    tf.size = 14.f;
+    tf.lineHeight = 20.f;
+    tf.weight = 400;
     el::ui::TextProps ttp{hover_title, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
     ttp.fontSpec = &tf;
     ttp.maxLines = 2;
@@ -163,24 +166,24 @@ void renderActivityHoverCardContent(const std::shared_ptr<AppController>& ctrl,
       }
       el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
       sf.size = 12.f;
-      sf.lineHeight = 16.f;
-      // 活动可提供专用状态文案（CUA/任务/子智能体）；后台任务失败优先显示退出码。
+      sf.lineHeight = 20.f;
+      // 活动可提供专用状态文案（CUA/任务/子智能体）；后台任务已含进度/终态原因/退出码优先级。
       std::wstring status_label;
-      if (sec.id == "background-jobs" && row.status == SessionActivityStatus::Failed && row.exit_code > 0) {
-        status_label = trWithValue(ctrl, L"退出码 {code}", L"Exit code {code}", L"{code}",
-                                   std::to_wstring(row.exit_code));
-      } else if (!row.status_text.empty()) {
+      if (!row.status_text.empty()) {
         status_label = row.status_text;
       } else {
         status_label = std::wstring(statusLabelFor(row.status, ctrl));
       }
-      el::ui::TextProps stp{status_label, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+      el::ui::TextProps stp{status_label, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
       stp.fontSpec = &sf;
       el::ui::Text(stp);
       if (!trail_label.empty() && trail_label != status_label) {
+        el::ui::TextProps sep{L"·", el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+        sep.fontSpec = &sf;
+        el::ui::Text(sep);
         el::FontSpec trf = el::Tok::font(el::Tk::kFontBase);
         trf.size = 12.f;
-        trf.lineHeight = 16.f;
+        trf.lineHeight = 20.f;
         trf.tabularNums = true;
         el::ui::TextProps trp{trail_label, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
         trp.fontSpec = &trf;
@@ -213,7 +216,7 @@ void renderActivityHoverCardContent(const std::shared_ptr<AppController>& ctrl,
       if (!lines.empty()) {
         el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
         df.size = 12.f;
-        df.lineHeight = 17.f;
+        df.lineHeight = 16.f;
         el::ui::TextProps dtp{lines, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
         dtp.fontSpec = &df;
         dtp.maxLines = 6;
@@ -224,7 +227,7 @@ void renderActivityHoverCardContent(const std::shared_ptr<AppController>& ctrl,
       if (!row.hover_detail.empty()) {
         el::FontSpec hdf = el::Tok::font(el::Tk::kFontBase);
         hdf.size = 12.f;
-        hdf.lineHeight = 17.f;
+        hdf.lineHeight = 16.f;
         el::ui::TextProps hdtp{row.hover_detail, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
         hdtp.fontSpec = &hdf;
         hdtp.maxLines = 6;
@@ -234,7 +237,7 @@ void renderActivityHoverCardContent(const std::shared_ptr<AppController>& ctrl,
       if (!row.detail.empty()) {
         el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
         df.size = 12.f;
-        df.lineHeight = 17.f;
+        df.lineHeight = 16.f;
         el::ui::TextProps dtp{row.detail, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
         dtp.fontSpec = &df;
         dtp.maxLines = 6;
@@ -254,21 +257,24 @@ void renderActivityHoverCardContent(const std::shared_ptr<AppController>& ctrl,
         el::ui::Text(etp, el::Mod().fillMaxWidth());
       }
     }
-    const bool has_duration = row.duration_ms > 0 && !isActivityActiveGroup(row.status);
-    if (row.total_tokens > 0 || has_duration) {
-      std::wstring facts;
-      if (row.total_tokens > 0) facts += formatActivityTokens(row.total_tokens);
-      if (has_duration) {
-        if (!facts.empty()) facts += L" · ";
-        facts += formatActivityDuration(row.duration_ms, ctrl->isEnglish());
-      }
+    const bool show_duration = row.has_duration && !isActivityActiveGroup(row.status);
+    if (row.has_tokens || show_duration) {
       el::FontSpec ff = el::Tok::font(el::Tk::kFontBase);
       ff.size = 12.f;
-      ff.lineHeight = 16.f;
+      ff.lineHeight = 20.f;
       ff.tabularNums = true;
-      el::ui::TextProps ftp{facts, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-      ftp.fontSpec = &ff;
-      el::ui::Text(ftp);
+      el::ui::Row(el::Mod().fillMaxWidth().gapSize(12.f).alignItems(el::Align::Center), [&]() {
+        auto add_fact = [&](DshIcon icon, const std::wstring& label) {
+          el::ui::Row(el::Mod().gapSize(4.f).alignItems(el::Align::Center), [&]() {
+            renderDshIcon(icon, 14.f, pal.text_tertiary);
+            el::ui::TextProps ftp{label, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+            ftp.fontSpec = &ff;
+            el::ui::Text(ftp);
+          });
+        };
+        if (row.has_tokens) add_fact(DshIcon::DatabaseModels, formatActivityTokens(row.total_tokens, tr_fn));
+        if (show_duration) add_fact(DshIcon::CalendarClock, formatActivityDuration(row.duration_ms, tr_fn));
+      });
     }
   });
 }
@@ -643,7 +649,8 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                       const bool row_running = isActivityInProgress(row.status);
                       const bool interactive_row = row.clickable || can_inline_expand;
 
-                      const std::wstring trail = activityRowTime(row, nowEpochMs(), ctrl->isEnglish());
+                      const std::wstring trail = activityRowTime(row, nowEpochMs(), ActivityTranslator(
+                          [ctrl](const wchar_t* zh, const wchar_t* en) { return std::wstring(ctrl->tr(zh, en)); }));
                       const bool stop_failed = row.may_stop && stop_failed_job.get() == row.id &&
                                                nowEpochMs() <= stop_failed_until.get();
 
@@ -668,6 +675,11 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                         if (sec.id == "change-requests" && !row.target_id.empty()) {
                           ctx_items.push_back({L"open_url", std::wstring(ctrl->tr(L"在浏览器中打开", L"Open in browser")), L"external-link"});
                         }
+                        if (sec.id == "sidechat" && !row.target_id.empty()) {
+                          ctx_items.push_back({L"rename", std::wstring(ctrl->tr(L"重命名", L"Rename")), L"edit"});
+                          ctx_items.push_back({L"copy_id", std::wstring(ctrl->tr(L"复制 Session ID", L"Copy Session ID")), L"copy"});
+                          ctx_items.push_back({L"archive", std::wstring(ctrl->tr(L"归档会话", L"Archive session")), L"archive"});
+                        }
                         if (sec.id == "environment" && !row.target_id.empty()) {
                           ctx_items.push_back({L"reveal_path", std::wstring(ctrl->tr(L"在文件资源管理器中显示", L"Reveal in File Explorer")), L"folder-open"});
                           ctx_items.push_back({L"copy_path", std::wstring(ctrl->tr(L"复制完整路径", L"Copy full path")), L"copy"});
@@ -690,6 +702,13 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                             ctrl->revealPathInFileManager(utf::utf8ToWide(row.target_id));
                           } else if (cmd == L"copy_path") {
                             ctrl->copyTextWithToast(utf::utf8ToWide(row.target_id), std::wstring(ctrl->tr(L"已复制路径", L"Copied path")));
+                          } else if (cmd == L"rename" && sec.id == "sidechat" && !row.target_id.empty()) {
+                            ctrl->setSessionPanelOverlayOpen(false);
+                            ctrl->openRenameForSession(row.target_id);
+                          } else if (cmd == L"copy_id" && sec.id == "sidechat" && !row.target_id.empty()) {
+                            ctrl->copySessionId(row.target_id);
+                          } else if (cmd == L"archive" && sec.id == "sidechat" && !row.target_id.empty()) {
+                            ctrl->requestArchiveSession(row.target_id);
                           }
                         };
 
@@ -826,7 +845,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                               on_stop_btn.set(false);
                                               bool accepted = false;
                                               auto stopped = exec::BackgroundJobManager::shared().requestStopJob(
-                                                  jid, ctrl->activeSessionId(), &accepted);
+                                                  jid, ctrl->activeSessionId(), &accepted, "cancelled by the user");
                                               if (!stopped || !accepted) {
                                                 const int64_t until = nowEpochMs() + 4000;
                                                 stop_failed_job.set(jid);
@@ -1013,7 +1032,9 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                 auto peeked = exec::BackgroundJobManager::shared().peekOutputTail(
                                     row.id, 64u * 1024u, ctrl->activeSessionId());
                                 if (!peeked) {
-                                  body_txt = utf::utf8ToWide(peeked.error().message);
+                                  body_txt = trWithValue(ctrl, L"实时输出流中断：{error}",
+                                                         L"live output stream interrupted: {error}", L"{error}",
+                                                         utf::utf8ToWide(peeked.error().message));
                                 } else {
                                   const auto& chunk = peeked.value();
                                   if (chunk.truncated) {
@@ -1059,14 +1080,10 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                                                         22.f, 14.f, pal.text_tertiary, pal.text_primary, pal.success);
                                             }
                                           });
-                                          // 状态行：运行中/正在进行/已完成/已失败/已取消；仅失败且退出码为正数时展示，信号终止（-1）不展示。
+                                          // 状态行：实时进度/终态原因/状态词（hub 已按上游优先级合成，退出码不再重复拼接）。
                                           std::wstring status_line = !row.status_text.empty()
                                                                          ? row.status_text
                                                                          : std::wstring(statusLabelFor(row.status, ctrl));
-                                          if (row.status == SessionActivityStatus::Failed && row.exit_code > 0) {
-                                            status_line += L" · " + trWithValue(ctrl, L"退出码 {code}", L"Exit code {code}",
-                                                                                  L"{code}", std::to_wstring(row.exit_code));
-                                          }
                                           el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
                                           sf.size = 11.f;
                                           sf.lineHeight = 16.f;
