@@ -25,6 +25,15 @@ namespace dsh::plugin {
 
 using namespace host_api_dispatcher_detail;
 
+namespace {
+// 工作区宿主方法统一失败形状：-32002 + data.code，守卫错误附带 details.path
+[[noreturn]] void throwHostWorkspaceError(const Error& e) {
+  nlohmann::json data = {{"code", e.code}};
+  if (e.path) data["details"] = {{"path", *e.path}};
+  throw JsonRpcErrorException(-32002, e.message, std::move(data));
+}
+}  // namespace
+
 nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
                                                   std::string_view method,
                                                   const nlohmann::json& params,
@@ -423,7 +432,7 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
       throw JsonRpcErrorException::invalidParams("workspaceKey/workspaceId and name are required");
     }
     auto r = host_actions->renameWorkspace(target, name);
-    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    if (!r) throwHostWorkspaceError(r.error());
     return {{"ok", true}};
   }
   if (method == "dsh/host/remove_workspace") {
@@ -431,19 +440,19 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
     const std::string target = strParam(params, "workspaceId", strParam(params, "workspaceKey"));
     if (target.empty()) throw JsonRpcErrorException::invalidParams("workspaceKey or workspaceId is required");
     auto r = host_actions->removeWorkspace(target);
-    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    if (!r) throwHostWorkspaceError(r.error());
     return {{"ok", true}};
   }
   if (method == "dsh/host/update_workspace_environment") {
     requireAnyCap(ctx.capabilities, {"host_workspaces"}, "host_workspaces");
     auto r = host_actions->updateWorkspaceEnvironment(params.is_object() ? params : nlohmann::json::object());
-    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    if (!r) throwHostWorkspaceError(r.error());
     return r.value();
   }
   if (method == "dsh/host/check_workspace_resources") {
     requireAnyCap(ctx.capabilities, {"host_workspaces"}, "host_workspaces");
     auto r = host_actions->checkWorkspaceResources(params.is_object() ? params : nlohmann::json::object());
-    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    if (!r) throwHostWorkspaceError(r.error());
     return r.value();
   }
   if (method == "dsh/host/reorder_workspace") {
@@ -455,7 +464,7 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
     const bool after = params.is_object() ? params.value("insertAfter", false) : false;
     if (src.empty() || dst.empty()) throw JsonRpcErrorException::invalidParams("srcKey/dstKey or workspace ids are required");
     auto r = host_actions->reorderWorkspace(src, dst, after);
-    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    if (!r) throwHostWorkspaceError(r.error());
     return {{"ok", true}};
   }
   if (method == "dsh/host/reveal_workspace") {
@@ -463,7 +472,7 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
     const std::string path = strParam(params, "path");
     if (path.empty()) throw JsonRpcErrorException::invalidParams("path is required");
     auto r = host_actions->revealWorkspace(path);
-    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    if (!r) throwHostWorkspaceError(r.error());
     return {{"ok", true}};
   }
   if (method == "dsh/host/open_workspace_in_app") {
@@ -472,7 +481,7 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
     const std::string path = strParam(params, "path");
     if (path.empty()) throw JsonRpcErrorException::invalidParams("path is required");
     auto r = host_actions->openWorkspaceInApp(app_id, path);
-    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    if (!r) throwHostWorkspaceError(r.error());
     return {{"ok", true}};
   }
 

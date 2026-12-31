@@ -4246,9 +4246,11 @@ void testWorkspaceV3StorageAndRegistry() {
     auto denied = reg.create(u8(nested));
     CHECK(!denied.ok() && denied.error().code == "workspace/installation-directory");
     CHECK(denied.error().message.find(u8(nested)) != std::string::npos);
+    CHECK(denied.error().path.has_value() && *denied.error().path == u8(nested));
     CHECK(reg.snapshot()->ordered_workspace_ids.empty());
     auto traversal = reg.create(u8(outside) + "\\..\\install\\resources");
     CHECK(!traversal.ok() && traversal.error().code == "workspace/installation-directory");
+    CHECK(traversal.error().path.has_value() && *traversal.error().path == u8(nested));
     auto accepted = reg.create(u8(nested), std::nullopt, true);
     CHECK(accepted.ok());
     CHECK(accepted.ok() && reg.create(u8(nested)).ok());  // 已存在的工作区不受守卫影响
@@ -4258,6 +4260,7 @@ void testWorkspaceV3StorageAndRegistry() {
     const std::string long_nested = utf::wideToUtf8(L"\\\\?\\" + nested.wstring());
     auto long_check = reg.checkResources({{agent::DirectoryResource{"dir", long_nested}}});
     CHECK(long_check.ok() && long_check.value().inside_installation_directory.size() == 1);
+    CHECK(long_check.ok() && long_check.value().inside_installation_directory[0] == long_nested);
     CHECK(long_check.ok() && long_check.value().items.size() == 1 && long_check.value().items[0].path == long_nested);
     auto long_create = reg.create(long_nested);
     CHECK(long_create.ok() && accepted.ok() && long_create.value().id == accepted.value().id);
@@ -4269,6 +4272,7 @@ void testWorkspaceV3StorageAndRegistry() {
       CHECK(alias_check.ok() && alias_check.value().inside_installation_directory.size() == 1);
       auto alias_denied = reg.create(u8(alias));
       CHECK(!alias_denied.ok() && alias_denied.error().code == "workspace/installation-directory");
+      CHECK(alias_denied.error().path.has_value() && *alias_denied.error().path == u8(install));
     }
     auto outside_ws = reg.create(u8(outside));
     CHECK(outside_ws.ok());
@@ -4278,6 +4282,7 @@ void testWorkspaceV3StorageAndRegistry() {
       resources.push_back(agent::DirectoryResource{"dir", u8(nested2)});
       auto add_denied = reg.updateEnvironment(env_id, resources);
       CHECK(!add_denied.ok() && add_denied.error().code == "workspace/installation-directory");
+      CHECK(add_denied.error().path.has_value() && *add_denied.error().path == u8(nested2));
       auto add_ok = reg.updateEnvironment(env_id, resources, true);
       CHECK(add_ok.ok() && add_ok.value().resources.size() == 2);
     }
@@ -4286,10 +4291,12 @@ void testWorkspaceV3StorageAndRegistry() {
     CHECK(!invalid_reg.open().ok());
     auto bad_set = reg.setInstallationDirectory("\\\\?\\C:\\Program Files\\DeepSeek Harness");
     CHECK(!bad_set.ok() && bad_set.error().code == "workspace/installation-directory-config-invalid");
+    CHECK(!bad_set.error().path.has_value());
     const auto after_invalid = h.path / "after-invalid";
     std::filesystem::create_directories(after_invalid);
     auto closed = reg.create(u8(after_invalid));
     CHECK(!closed.ok() && closed.error().code == "workspace/installation-directory-config-invalid");
+    CHECK(!closed.error().path.has_value());
     auto closed_check = reg.checkResources({{agent::DirectoryResource{"dir", u8(after_invalid)}}});
     CHECK(!closed_check.ok());
     CHECK(reg.setInstallationDirectory("").ok());

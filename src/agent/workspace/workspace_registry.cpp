@@ -24,8 +24,9 @@ std::string mainDirectoryOf(const Environment& env) {
 }
 
 namespace {
-Error regError(std::string code, std::string message) {
-  return Error::make(ErrorDomain::Format, std::move(code), std::move(message));
+Error regError(std::string code, std::string message, std::optional<std::string> path = std::nullopt) {
+  return Error::make(ErrorDomain::Format, std::move(code), std::move(message), false, std::nullopt,
+                     std::move(path));
 }
 std::string nowIso() {
   const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -566,7 +567,8 @@ Result<Workspace> WorkspaceRegistry::create(std::string path, std::optional<std:
   if (!accept_installation_directory && !installation_directory_.empty() &&
       insideInstallationDirectory(canonical, installation_directory_)) {
     return regError("workspace/installation-directory",
-                    "\"" + canonical + "\" is inside the installation directory, which an application update replaces");
+                    "\"" + canonical + "\" is inside the installation directory, which an application update replaces",
+                    canonical);
   }
   auto next = fromSnapshot(*snap_);
   Workspace w; w.id = "ws-" + crypto::randomUuidV4();
@@ -732,7 +734,8 @@ Result<Environment> WorkspaceRegistry::updateEnvironment(std::string env_id, std
       if (!accept_installation_directory && !installation_directory_.empty() &&
           insideInstallationDirectory(resolvedPath, installation_directory_)) {
         return regError("workspace/installation-directory",
-                        "\"" + resolvedPath + "\" is inside the installation directory, which an application update replaces");
+                        "\"" + resolvedPath + "\" is inside the installation directory, which an application update replaces",
+                        resolvedPath);
       }
     }
     if (!seen.insert(resolvedPath).second)

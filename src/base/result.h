@@ -48,10 +48,13 @@ struct Error {
   std::string message;
   bool retryable = false;
   std::optional<int64_t> retry_after_ms;
+  // 结构化错误详情：触发错误的规范路径（当前用于 workspace/installation-directory）
+  std::optional<std::string> path;
 
   static Error make(ErrorDomain d, std::string c, std::string msg,
-                    bool retry = false, std::optional<int64_t> retry_after = std::nullopt) {
-    return Error{d, std::move(c), std::move(msg), retry, retry_after};
+                    bool retry = false, std::optional<int64_t> retry_after = std::nullopt,
+                    std::optional<std::string> path = std::nullopt) {
+    return Error{d, std::move(c), std::move(msg), retry, retry_after, std::move(path)};
   }
 };
 

@@ -40,6 +40,42 @@ inline std::string readScriptFileUtf8(const std::filesystem::path& p) {
   return ss.str();
 }
 
+// 宿主调用异常 → JS Error：保留 message，并把 JSON-RPC data.code/data.details 映射为 code/details 属性
+struct HostCallError {
+  std::string message;
+  std::string code;
+  nlohmann::json details;
+  bool has_details = false;
+};
+
+inline HostCallError captureHostCallError(const proto::rpc::JsonRpcErrorException& ex) {
+  HostCallError out;
+  out.message = ex.what();
+  if (ex.data().is_object()) {
+    if (ex.data().contains("code") && ex.data()["code"].is_string())
+      out.code = ex.data()["code"].get<std::string>();
+    if (ex.data().contains("details")) {
+      out.details = ex.data()["details"];
+      out.has_details = true;
+    }
+  }
+  return out;
+}
+
+inline HostCallError captureHostCallError(const std::exception& ex) {
+  HostCallError out;
+  out.message = ex.what();
+  return out;
+}
+
+inline JSValue newHostCallError(JSContext* ctx, const HostCallError& e) {
+  JSValue err = JS_NewError(ctx);
+  JS_SetPropertyStr(ctx, err, "message", JS_NewStringLen(ctx, e.message.data(), e.message.size()));
+  JS_SetPropertyStr(ctx, err, "code", JS_NewStringLen(ctx, e.code.data(), e.code.size()));
+  if (e.has_details) JS_SetPropertyStr(ctx, err, "details", exec::jsonToJs(ctx, e.details));
+  return err;
+}
+
 // 注入到 QuickJS 全局的 dsh.* 便捷封装与 console 转发（所有 Host 调用均为异步 Promise）
 inline constexpr const char* kScriptBootstrapJs = R"JS(
 (function() {
@@ -64,6 +100,12 @@ inline constexpr const char* kScriptBootstrapJs = R"JS(
   h.reorderWorkspace = (srcKey, dstKey, insertAfter) => c('dsh/host/reorder_workspace', { srcKey, dstKey, insertAfter: !!insertAfter });
   h.revealWorkspace = (path) => c('dsh/host/reveal_workspace', { path });
   h.openWorkspaceInApp = (appId, path) => c('dsh/host/open_workspace_in_app', { appId, path });
+  h.updateWorkspaceEnvironment = (params) => c('dsh/host/update_workspace_environment', params);
+  h.checkWorkspaceResources = (params) => c('dsh/host/check_workspace_resources', params);
+  // 与上游 Client 一致：问 Host 一次，按调用方传入的原始 path 精确匹配
+  h.insideInstallationDirectory = (path) =>
+    c('dsh/host/check_workspace_resources', { resources: [{ kind: 'dir', path }] })
+      .then((r) => (r.insideInstallationDirectory || []).includes(path));
   h.listSessions = (filter) => c('dsh/host/list_sessions', filter);
   h.getActiveSession = () => c('dsh/host/get_active_session');
   h.openSession = (sessionId) => c('dsh/host/open_session', { sessionId });
@@ -501,20 +543,20 @@ struct ScriptPluginRuntime::ActorImpl {
     if (method.starts_with("dsh/host/kv_") || method.starts_with("dsh/host/slots/")) {
       bool ok = false;
       nlohmann::json res = nlohmann::json::object();
-      std::string err_msg;
+      HostCallError err;
       try {
         res = HostApiDispatcher::dispatchRequest(host_ctx, method, params, stop_tok);
         ok = true;
+      } catch (const proto::rpc::JsonRpcErrorException& ex) {
+        err = captureHostCallError(ex);
       } catch (const std::exception& ex) {
-        err_msg = ex.what();
+        err = captureHostCallError(ex);
       }
       bool oom = false;
       if (ok) {
         (void)exec::settleJsPromise(ctx, resolving[0], exec::jsonToJs(ctx, res), oom);
       } else {
-        JSValue err_obj = JS_NewError(ctx);
-        JS_SetPropertyStr(ctx, err_obj, "message", JS_NewStringLen(ctx, err_msg.data(), err_msg.size()));
-        (void)exec::settleJsPromise(ctx, resolving[1], err_obj, oom);
+        (void)exec::settleJsPromise(ctx, resolving[1], newHostCallError(ctx, err), oom);
       }
       JS_FreeValue(ctx, resolving[0]);
       JS_FreeValue(ctx, resolving[1]);
@@ -531,18 +573,18 @@ struct ScriptPluginRuntime::ActorImpl {
                 stop_tok]() mutable {
       bool ok = false;
       nlohmann::json res = nlohmann::json::object();
-      std::string err_msg;
+      HostCallError err;
       try {
         res = HostApiDispatcher::dispatchRequest(host_ctx, method, params, stop_tok);
         ok = true;
       } catch (const proto::rpc::JsonRpcErrorException& ex) {
-        err_msg = ex.what();
+        err = captureHostCallError(ex);
       } catch (const std::exception& ex) {
-        err_msg = ex.what();
+        err = captureHostCallError(ex);
       }
       auto rt_owner = weak_owner.lock();
       if (!rt_owner || rt_owner->stopping_.load(std::memory_order_acquire)) return;
-      rt_owner->postActorTask([call_id, ok, res = std::move(res), err_msg = std::move(err_msg)](ActorImpl& a) {
+      rt_owner->postActorTask([call_id, ok, res = std::move(res), err = std::move(err)](ActorImpl& a) {
         auto it = a.pending_host_calls.find(call_id);
         if (it == a.pending_host_calls.end()) return;
         PendingHostCall call = it->second;
@@ -554,9 +596,7 @@ struct ScriptPluginRuntime::ActorImpl {
             JSValue val = exec::jsonToJs(a.ctx, res);
             (void)exec::settleJsPromise(a.ctx, call.resolve_fn, val, oom);
           } else {
-            JSValue err_obj = JS_NewError(a.ctx);
-            JS_SetPropertyStr(a.ctx, err_obj, "message", JS_NewStringLen(a.ctx, err_msg.data(), err_msg.size()));
-            (void)exec::settleJsPromise(a.ctx, call.reject_fn, err_obj, oom);
+            (void)exec::settleJsPromise(a.ctx, call.reject_fn, newHostCallError(a.ctx, err), oom);
           }
           JS_FreeValue(a.ctx, call.resolve_fn);
           JS_FreeValue(a.ctx, call.reject_fn);

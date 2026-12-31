@@ -23,6 +23,11 @@ int g_failures = 0;
     }                                                                                   \
   } while (0)
 
+// 无 SeSecurityPrivilege 的令牌写 SACL 会失败于 win32=1314；只跳过这一真实失败形态
+bool isSaclPrivilegeDenied(const dsh::Error& e) {
+  return e.code == "ACL_APPLY_FAILED" && e.message.find("win32=1314") != std::string::npos;
+}
+
 struct TempDir {
   std::filesystem::path path;
   TempDir() {
@@ -92,7 +97,9 @@ void testSandboxedShellAndWebFetchSsrf() {
     CHECK(!out.ok() && out.error().code == "RESTRICTED_TOKEN_FAILED");
   } else
 #endif
-  {
+  if (!out.ok() && isSaclPrivilegeDenied(out.error())) {
+    std::cout << "[SKIP] sandboxed command assertions: current token lacks SeSecurityPrivilege (win32=1314)\n";
+  } else {
     CHECK(out.ok());
     if (out) {
       CHECK(out.value().exit_code == 0);
@@ -128,11 +135,39 @@ void testWin32WorkspaceWriteIsolationAndIdempotentAcl() {
   TempDir ws_dir;
   TempDir temp_dir;
   TempDir outside_dir;
+  auto world = std::make_shared<dsh::exec::LocalWorld>(ws_dir.path, dsh::agent::SandboxMode::WorkspaceWrite);
 
-  // 1) 直接测试 NTFS 目录三合一授权（Capability SID + Everyone DENY FILE_DELETE_CHILD + SACL Low Label）与 O(1) 幂等跳过
+  // 1) 宿主自身已处于外层 WRITE_RESTRICTED 沙箱时严格 Fail-Closed，不再尝试 ACL
+  if (dsh::exec::isCurrentProcessWriteRestricted()) {
+    dsh::agent::ProcessRequest fc_req;
+    fc_req.command = "Write-Output 'SHOULD_FAIL_CLOSED'";
+    auto fc_res = world->runCommand(fc_req, {});
+    CHECK(!fc_res.ok() && fc_res.error().code == "RESTRICTED_TOKEN_FAILED");
+    return;
+  }
+
+  // 2) 直接测试 NTFS 目录三合一授权（Capability SID + Everyone DENY FILE_DELETE_CHILD + SACL Low Label）与 O(1) 幂等跳过
   const auto s0 = dsh::exec::winSandboxGrantStats();
-  CHECK(dsh::exec::provisionWinSandboxDirectory(ws_dir.path, false).ok());
-  CHECK(dsh::exec::provisionWinSandboxDirectory(temp_dir.path, true).ok());
+  // 非提权令牌缺少 SeSecurityPrivilege 时写 SACL 返回 ACL_APPLY_FAILED(win32=1314)；仅此情形跳过，其它失败照常 FAIL
+  auto skipPrivilegeDenied = [&](const dsh::Error& e) {
+    if (!isSaclPrivilegeDenied(e)) {
+      std::cout << "[INFO] ACL grant failed: " << e.code << " " << e.message << "\n";
+      return false;
+    }
+    CHECK(dsh::exec::winSandboxGrantStats().acl_applies == s0.acl_applies);
+    std::cout << "[SKIP] SACL/Low-label assertions: current token lacks SeSecurityPrivilege (win32=1314)\n";
+    return true;
+  };
+  auto ws_grant = dsh::exec::provisionWinSandboxDirectory(ws_dir.path, false);
+  if (!ws_grant.ok()) {
+    if (!skipPrivilegeDenied(ws_grant.error())) CHECK(ws_grant.ok());
+    return;
+  }
+  auto temp_grant = dsh::exec::provisionWinSandboxDirectory(temp_dir.path, true);
+  if (!temp_grant.ok()) {
+    if (!skipPrivilegeDenied(temp_grant.error())) CHECK(temp_grant.ok());
+    return;
+  }
   const auto s1 = dsh::exec::winSandboxGrantStats();
   CHECK(s1.acl_applies >= s0.acl_applies + 2);
 
@@ -147,16 +182,7 @@ void testWin32WorkspaceWriteIsolationAndIdempotentAcl() {
   dsh::exec::cleanupWinSandboxTempDir(temp_dir.path);
   CHECK(!std::filesystem::exists(temp_dir.path));
 
-  // 2) 子进程受限令牌隔离实测（若宿主自身已处于外层 WRITE_RESTRICTED 沙箱则验证严格 Fail-Closed）
-  auto world = std::make_shared<dsh::exec::LocalWorld>(ws_dir.path, dsh::agent::SandboxMode::WorkspaceWrite);
-  if (dsh::exec::isCurrentProcessWriteRestricted()) {
-    dsh::agent::ProcessRequest fc_req;
-    fc_req.command = "Write-Output 'SHOULD_FAIL_CLOSED'";
-    auto fc_res = world->runCommand(fc_req, {});
-    CHECK(!fc_res.ok() && fc_res.error().code == "RESTRICTED_TOKEN_FAILED");
-    return;
-  }
-
+  // 3) 子进程受限令牌隔离实测
   std::filesystem::path escaped_file = outside_dir.path / "escaped.txt";
   dsh::agent::ProcessRequest ok_req;
   ok_req.command =
