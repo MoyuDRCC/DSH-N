@@ -147,7 +147,8 @@ std::string BackgroundJobManager::adoptProcess(std::string session_id,
                                                std::string cwd,
                                                std::shared_ptr<ManagedProcess> proc,
                                                uint64_t initial_out_cursor,
-                                               uint64_t initial_err_cursor) {
+                                               uint64_t initial_err_cursor,
+                                               std::string kind) {
   auto rec = std::make_shared<JobRecord>();
   {
     std::scoped_lock lk(mu_);
@@ -155,6 +156,7 @@ std::string BackgroundJobManager::adoptProcess(std::string session_id,
     rec->meta.session_id = std::move(session_id);
     rec->meta.command = std::move(command);
     rec->meta.description = std::move(description);
+    rec->meta.kind = std::move(kind);
     rec->meta.cwd = std::move(cwd);
     rec->meta.lifecycle = proc->isRunning() ? JobLifecycle::Running
                                               : (proc->exitCode() == 0 ? JobLifecycle::Completed : JobLifecycle::Failed);
@@ -219,7 +221,8 @@ std::pair<std::string, std::shared_ptr<VirtualJobHandle>> BackgroundJobManager::
     std::string session_id,
     std::string command,
     std::string description,
-    std::string cwd) {
+    std::string cwd,
+    std::string kind) {
   auto rec = std::make_shared<JobRecord>();
   auto handle = std::make_shared<VirtualJobHandle>();
   {
@@ -228,6 +231,7 @@ std::pair<std::string, std::shared_ptr<VirtualJobHandle>> BackgroundJobManager::
     rec->meta.session_id = std::move(session_id);
     rec->meta.command = std::move(command);
     rec->meta.description = std::move(description);
+    rec->meta.kind = std::move(kind);
     rec->meta.cwd = std::move(cwd);
     rec->meta.lifecycle = JobLifecycle::Running;
     rec->meta.started_at_ms = nowEpochMs();

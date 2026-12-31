@@ -271,4 +271,13 @@ std::wstring I18nCatalog::translateKey(std::string_view ns, std::string_view key
   return utf::utf8ToWide(key);
 }
 
+std::wstring translateUtf8Pair(const std::string& zh, const std::string& en) {
+  if (zh.empty() && en.empty()) return {};
+  const std::wstring wz = utf::utf8ToWide(zh);
+  const std::wstring we = utf::utf8ToWide(en);
+  const wchar_t* z = wz.empty() ? we.c_str() : wz.c_str();
+  const wchar_t* e = we.empty() ? wz.c_str() : we.c_str();
+  return std::wstring(I18nCatalog::shared().translate(z, e));
+}
+
 }  // namespace dsh::ui

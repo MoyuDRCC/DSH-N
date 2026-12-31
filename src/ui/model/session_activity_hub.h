@@ -6,6 +6,7 @@
 #include "ui/model/view_types.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,9 @@ struct SessionPanelRow {
   std::string id;
   std::string target_id;        // 如子会话 id / job id / 文件路径
   std::wstring title;
+  std::wstring hover_title;     // 悬停标题覆盖：后台任务无 description 时显示本地化任务类型名
+  std::wstring command;         // 后台任务完整命令（悬停等宽预览、展开面板复制）
+  std::wstring hover_detail;    // 悬停首行补充说明（子智能体：名称行）
   std::wstring detail;          // 悬停详情补充行（不再画成行内第二行）
   std::wstring extra_detail;    // 展开态/详情附加说明
   std::wstring status_text;     // 数据源覆盖的状态与时间文案（CUA: 操作中 / 空闲 / 已结束）
@@ -60,8 +64,11 @@ struct SessionPanelRow {
   bool blocked = false;
   bool may_stop = false;        // 只有实际 Running 且有停止权限的任务才为 true
   bool has_output = false;      // jobs 有可展开输出
+  bool expandable = false;      // 分栏内容可展开（共享任务 failure 合成行不可展开）
+  bool external = false;        // 外部子智能体：静态叶子，不提供打开/侧边栏动作
   std::string workspace_id;     // environment 行关联工作区（编辑按钮）
   bool may_edit_workspace = false;
+  int exit_code = 0;            // 后台任务退出码（状态行/展开面板展示）
   int64_t duration_ms = 0;      // 有已计算耗时但无绝对起点的来源（如子智能体）
   int64_t total_tokens = 0;
   double fold_weight = 1.0;     // 权重缺省 1；已结束 jobs 为 0
@@ -97,6 +104,8 @@ struct SessionJobSummary {
   std::string id;
   std::string session_id;          // 作业所属会话；停止权限按该会话所有权判定
   std::wstring command;
+  std::string description;         // 上游 job.description：非空时作为行标题/悬停标题
+  std::string kind;                // 任务类型（bash/pwsh/ssh/terminal/subagent），用于兜底悬停标题
   SessionJobState state = SessionJobState::Running;
   int exit_code = 0;
   int64_t started_at_ms = 0;
@@ -108,6 +117,8 @@ struct SessionJobSummary {
 
 struct SessionActivityInputs {
   bool english = false;
+  // 控制器注入的 tr(zh,en) 六语种解析；未注入时按 english 回退到中/英（模型层测试可省略）
+  std::function<std::wstring(const wchar_t*, const wchar_t*)> tr;
   std::string session_id;
   std::string workspace_utf8;
   std::string workspace_id;

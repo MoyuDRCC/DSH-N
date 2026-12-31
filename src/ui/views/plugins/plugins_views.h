@@ -140,6 +140,10 @@ void renderReadAloudConfigCard(const std::shared_ptr<AppController>& ctrl,
                                const plugin::PluginRuntimeInfo& p,
                                const DshPalette& pal);
 
+void renderAutoReviewConfigCard(const std::shared_ptr<AppController>& ctrl,
+                                const plugin::PluginRuntimeInfo& p,
+                                const DshPalette& pal);
+
 // 助手消息操作栏三态朗读按钮（空闲喇叭 / 加载脉冲 / 播放 3 柱动态波形，实现于 ui_plugin_slots.cpp）
 void renderAssistantReadAloudAction(const std::shared_ptr<AppController>& ctrl,
                                     const DshPalette& pal,

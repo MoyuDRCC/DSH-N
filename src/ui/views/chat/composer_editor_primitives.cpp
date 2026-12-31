@@ -433,6 +433,9 @@ void renderComposerMentionEditor(const std::shared_ptr<AppController>& ctrl,
     mp.minHeight = min_height;
     mp.fontSize = body_fs;
     mp.lineHeight = 24.f + (body_fs - 14.f);
+    // 对齐上游输入区：内容上内边距 4，最小高度 36（单行 24；多行按 行数×24+4 增长，底部留白由 minHeight 提供）
+    mp.contentPadTop = 4.f;
+    mp.contentPadBottom = 0.f;
     mp.moveCaretToEndSeq = move_caret_end_seq;
     mp.setCaretSeq = set_caret_seq;
     mp.setCaretPos = set_caret_pos;

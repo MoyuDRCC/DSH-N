@@ -4,7 +4,8 @@ namespace dsh::ui {
 
 void renderTimelineTaskDock(IUiHostBridge& bridge,
                             const std::shared_ptr<plugin::TimelineService>& svc,
-                            const DshPalette& pal) {
+                            const DshPalette& pal,
+                            float composer_card_w) {
   const std::string& sid = bridge.activeSessionId();
   if (!svc || sid.empty()) return;
   const auto snap = svc->snapshot();
@@ -66,9 +67,17 @@ void renderTimelineTaskDock(IUiHostBridge& bridge,
               .cursorShape(el::CursorShape::Hand),
           [&]() {
             const std::wstring title_w = utf::utf8ToWide(tree->title);
+            // 上游 .timeline-dock-title 的最大宽为 min(30%, 18ch)：30% 按 dock 条实际可用宽计算，
+            // 18ch 用标题字体（13px/500）的 "0" 字宽近似。
+            const float bar_w = std::max(0.f, composer_card_w - 24.f);
+            el::FontSpec ch_font = el::Tok::font(el::Tk::kFontBase);
+            ch_font.size = 13.f;
+            ch_font.weight = 500;
+            const float ch18 = el::shaper().measure(std::wstring(18u, L'0'), ch_font, el::kInfinity, false).width;
+            const float title_max_w = std::max(24.f, std::min(bar_w * 0.30f, ch18));
             renderDshTooltip(title_w, el::Placement::AboveStart, [&]() {
               emitSmallTxt(title_w, el::Tk::kFontBase, el::Tk::kColorTextPrimary, 13.f, 500, false, 1,
-                           el::Mod().maxSize(180.f, 20.f));
+                           el::Mod().maxSize(title_max_w, 20.f));
             }, {}, 500);
 
             renderTimelineProgressBar(overall, 8.f, snap->progress_decimals, snap->segmented_progress,

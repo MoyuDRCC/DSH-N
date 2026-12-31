@@ -54,4 +54,8 @@ private:
   WideTable builtin_dshn_translations_;  // 内置词典无源文的 DSH-N 自有 (英文, 中文) 源文对的六语种内置译文
 };
 
+// 将 UTF-8 双语源文对按当前界面语言解析：插件 manifest/schema 等以 std::string 存储的双语文案统一走此入口。
+// 缺失一侧时用另一侧兜底；未命中词典时沿用 translate 的回退（非中英回退英文）。
+std::wstring translateUtf8Pair(const std::string& zh, const std::string& en);
+
 }  // namespace dsh::ui

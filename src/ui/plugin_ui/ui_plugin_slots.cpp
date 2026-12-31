@@ -578,14 +578,14 @@ bool UiPluginHost::renderReasoningBody(const ChatDisplayItem& item, const DshPal
 
 void UiPluginHost::renderReasoningTranslationSlot(const ChatDisplayItem& item, const DshPalette& pal, float body_fs) { (void)renderReasoningBody(item, pal, body_fs); }
 
-void UiPluginHost::renderComposerTopDockSlot(const DshPalette& pal) {
+void UiPluginHost::renderComposerTopDockSlot(const DshPalette& pal, float card_w) {
   if (!mgr_ || !mgr_->isActive("timeline")) return;
   auto svc = mgr_->services().get<plugin::TimelineService>();
   const std::string& sid = bridge_.activeSessionId();
   if (!svc || sid.empty()) return;
   const auto snap = svc->snapshot();
   if (auto it = snap->by_session.find(sid); it != snap->by_session.end() && !it->second.trees.empty()) {
-    renderTimelineTaskDock(bridge_, svc, pal);
+    renderTimelineTaskDock(bridge_, svc, pal, card_w);
   }
 }
 

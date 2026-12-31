@@ -10,6 +10,7 @@
 #include "ui/widgets/form_controls.h"
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -258,12 +259,11 @@ void renderDetailTextView(std::wstring_view text, float size, float line_h, int 
 }
 
 // 详情页「设置 / 概述」分段标签（高 38、14px、选中 500 主色 + 2px 底边）
-void renderPluginDetailTab(std::string_view key, std::wstring_view label, std::string_view active,
-                           el::State<std::string> tab_state, const DshPalette& pal) {
-  const bool selected = (active == key);
+void renderPluginDetailTab(std::wstring_view label, bool selected, std::function<void()> on_select,
+                           const DshPalette& pal) {
   el::ui::Box(
       el::Mod().fixedHeight(38.f).cursorShape(el::CursorShape::Hand),
-      el::ui::makeClickHandler([tab_state, k = std::string(key)]() mutable { tab_state.set(k); }),
+      el::ui::makeClickHandler(std::move(on_select)),
       [&]() {
         el::ui::Column(el::Mod().fillMaxHeight().alignItems(el::Align::Center), [&]() {
           el::ui::Box(
@@ -374,8 +374,8 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
 
   el::ui::Key(pluginFormKeyHash("pkg_detail:" + p.manifest.id), [&]() {
     const bool en = ctrl->isEnglish();
-    const std::wstring title = utf::utf8ToWide(en ? p.manifest.name_en : p.manifest.name_zh);
-    const std::wstring desc = utf::utf8ToWide(en ? p.manifest.desc_en : p.manifest.desc_zh);
+    const std::wstring title = translateUtf8Pair(p.manifest.name_zh, p.manifest.name_en);
+    const std::wstring desc = translateUtf8Pair(p.manifest.desc_zh, p.manifest.desc_en);
     const PluginViewRoute cur = route.get();
     const std::string safe_tab = cur.return_tab.empty() ? std::string{} : resolveSafeReturnTab(ctrl, cur.return_tab);
     const std::wstring_view crumb_text =
@@ -394,25 +394,43 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
     const std::optional<plugin::ConnectorAccountEntry> connector_account =
         (is_official_connector && p.enabled_intent && conn) ? conn->findAccountForPlugin(p.manifest.id) : std::nullopt;
 
-    const std::string& detail_u8 = en ? (!p.manifest.detail_en.empty() ? p.manifest.detail_en : p.manifest.detail_zh)
-                                      : (!p.manifest.detail_zh.empty() ? p.manifest.detail_zh : p.manifest.detail_en);
+    const std::string detail_u8 = utf::wideToUtf8(
+        translateUtf8Pair(p.manifest.detail_zh, p.manifest.detail_en));
     const bool has_overview = !detail_u8.empty();
     const bool has_custom_card = (p.manifest.id == "subagent" || p.manifest.id == "web-search" ||
                                   p.manifest.id == "cot-translation" || p.manifest.id == "computer-use" ||
                                   p.manifest.id == "timeline" || p.manifest.id == "voice-input" ||
-                                  p.manifest.id == "read-aloud");
+                                  p.manifest.id == "read-aloud" || p.manifest.id == "auto-review");
     const bool has_config = !is_official_connector && (has_custom_card || !p.manifest.config_schema.empty());
     const bool has_preview = hasConnectorPreviewImage(p.manifest.id);
 
     // 当前内容列宽：hero 双列与主栏/rail 布局随宽度自适应，窄宽时退化为单列
-    const float right_pane_w = std::max(1.f, resolveCenterPaneWidth(ctrl) - kPluginWorkspaceSidebarWidth - 0.5f);
+    const float right_pane_w = std::max(1.f, resolveCenterPaneWidth(ctrl) - ctrl->pluginWorkspaceSidebarWidth() - 0.5f);
     const float hpad = right_pane_w < 560.f ? 20.f : kPluginWorkspaceDetailPaddingX;
     const float content_w = std::min(kPluginWorkspaceContentMaxWidth, std::max(120.f, right_pane_w - 2.f * hpad));
 
     auto detail_tab = el::ui::UseState(std::string("settings"));
+    auto detail_info = el::ui::UseState(false);
     const std::string tab_key = detail_tab.get();
-    const bool show_tabs = !is_builtin_config && has_overview;
-    const bool overview_active = show_tabs && tab_key == "overview";
+    // 上游在详情宽度 <= 740px 时把版本信息 rail 收进第三个「版本信息」标签页
+    const bool compact_detail = content_w <= 740.f;
+    auto last_detail_compact = el::ui::UseState(false);
+    if (last_detail_compact.peek() != compact_detail) {
+      last_detail_compact.mutate() = compact_detail;
+      // 恢复宽布局时退出信息标签页，缩窄后回到之前的设置/概述选择
+      if (!compact_detail && detail_info.peek()) detail_info.mutate() = false;
+    }
+    const bool show_tabs = !is_builtin_config;
+    const bool info_active = show_tabs && compact_detail && detail_info.get();
+    const bool overview_active = show_tabs && !info_active && tab_key == "overview";
+    auto selectDetailTab = [detail_tab, detail_info](std::string key) mutable {
+      if (key == "information") {
+        detail_info.set(true);
+        return;
+      }
+      detail_tab.set(std::move(key));
+      detail_info.set(false);
+    };
 
     auto renderActions = [&]() {
       if (!show_uninstall_btn && !show_enable_switch) return;
@@ -472,10 +490,6 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
         if (p.state == plugin::PluginState::Failed) renderPluginStatusTag(ctrl->tr(L"异常", L"Problem"), PluginTagTone::Danger, pal);
         else if (p.state == plugin::PluginState::BlockedByDependency) renderPluginStatusTag(ctrl->tr(L"未运行", L"Not running"), PluginTagTone::Danger, pal);
       });
-      if (!is_builtin_config) {
-        const std::string& pkg_id = !p.manifest.package_name.empty() ? p.manifest.package_name : p.manifest.id;
-        renderDetailTextView(utf::utf8ToWide(pkg_id), 12.f, 18.f, 400, el::Tk::kColorTextPlaceholder, {}, true, true);
-      }
       if (!desc.empty()) {
         renderDetailTextView(desc, 14.f, 24.f, 400, el::Tk::kColorTextSecondary,
                              el::Mod().fillMaxWidth().padding(0.f, 2.f, 0.f, 6.f));
@@ -522,7 +536,7 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
       });
 
       // 1) hero：左侧身份（图标/标题/描述/操作）+ 右侧 16:9 预览；窄宽时上下堆叠
-      if (has_preview && content_w >= 740.f) {
+      if (has_preview && content_w > 740.f) {
         el::ui::Row(el::Mod().fillMaxWidth().gapSize(64.f).alignItems(el::Align::Start), [&]() {
           el::ui::Column(el::Mod().growWeight(0.9f), [&]() { renderIdentityBody(); });
           el::ui::Column(el::Mod().growWeight(1.6f), [&]() { renderPreview(); });
@@ -540,8 +554,16 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
       if (show_tabs) {
         el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
           el::ui::Row(el::Mod().fillMaxWidth().gapSize(28.f).alignItems(el::Align::Center), [&]() {
-            renderPluginDetailTab("settings", ctrl->tr(L"设置", L"Settings"), tab_key, detail_tab, pal);
-            renderPluginDetailTab("overview", ctrl->tr(L"概述", L"Overview"), tab_key, detail_tab, pal);
+            renderPluginDetailTab(ctrl->tr(L"设置", L"Settings"), !info_active && tab_key == "settings",
+                                  [selectDetailTab]() mutable { selectDetailTab("settings"); }, pal);
+            if (has_overview) {
+              renderPluginDetailTab(ctrl->tr(L"概述", L"Overview"), !info_active && tab_key == "overview",
+                                    [selectDetailTab]() mutable { selectDetailTab("overview"); }, pal);
+            }
+            if (compact_detail) {
+              renderPluginDetailTab(ctrl->tr(L"版本信息", L"Version information"), info_active,
+                                    [selectDetailTab]() mutable { selectDetailTab("information"); }, pal);
+            }
           });
           el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_card));
         });
@@ -584,7 +606,7 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
 
       auto renderRail = [&]() {
         el::ui::Column(el::Mod().fillMaxWidth().gapSize(20.f), [&]() {
-          renderDetailTextView(ctrl->tr(L"版本信息", L"Version information"), 15.f, 22.f, 500,
+          renderDetailTextView(ctrl->tr(L"版本信息", L"Version information"), 14.f, 20.f, 500,
                                el::Tk::kColorTextPrimary);
           el::ui::Column(el::Mod().fillMaxWidth().gapSize(20.f), [&]() {
             if (!p.manifest.version.empty()) {
@@ -596,17 +618,6 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
                                  p.manifest.source == plugin::PluginSource::Bundle);
             const std::string& pkg_id = !p.manifest.package_name.empty() ? p.manifest.package_name : p.manifest.id;
             renderPluginRailFact(ctrl->tr(L"包名", L"Package name"), utf::utf8ToWide(pkg_id), true);
-            if (!p.manifest.author.empty()) {
-              renderPluginRailFact(ctrl->tr(L"作者", L"Author"), utf::utf8ToWide(p.manifest.author), false);
-            }
-            if (!p.manifest.depends_on.empty()) {
-              std::string joined;
-              for (size_t i = 0; i < p.manifest.depends_on.size(); ++i) {
-                if (i > 0) joined += ", ";
-                joined += p.manifest.depends_on[i];
-              }
-              renderPluginRailFact(ctrl->tr(L"前置依赖", L"Dependencies"), utf::utf8ToWide(joined), true);
-            }
           });
         });
       };
@@ -621,11 +632,14 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
         renderSettingsBody();
       };
 
-      // 4) 内容两栏：主栏 + 260px 版本信息 rail；窄宽时 rail 落到主栏下方
-      if (content_w < 740.f) {
+      // 4) 内容两栏：主栏 + 260px 版本信息 rail；窄宽时版本信息改为独立标签页
+      if (compact_detail) {
         el::ui::Column(el::Mod().fillMaxWidth().gapSize(32.f), [&]() {
-          el::ui::Column(el::Mod().fillMaxWidth(), [&]() { renderMain(); });
-          el::ui::Column(el::Mod().fillMaxWidth(), [&]() { renderRail(); });
+          if (info_active) {
+            renderRail();
+          } else {
+            renderMain();
+          }
         });
       } else {
         el::ui::Row(el::Mod().fillMaxWidth().gapSize(64.f).alignItems(el::Align::Start), [&]() {
@@ -653,7 +667,7 @@ void renderPluginRowDetailPage(const std::shared_ptr<AppController>& ctrl, const
 
   el::ui::Key(pluginFormKeyHash("row_detail:" + p.manifest.id + ":" + std::string(row_id)), [&]() {
     const bool en = ctrl->isEnglish();
-    const std::wstring plugin_title = utf::utf8ToWide(en ? p.manifest.name_en : p.manifest.name_zh);
+    const std::wstring plugin_title = translateUtf8Pair(p.manifest.name_zh, p.manifest.name_en);
     const std::wstring row_title = resolveComponentDisplayTitle(p.manifest.id, target->id);
     const std::string& desc_u8 = en ? target->detail : (target->detail_zh.empty() ? target->detail : target->detail_zh);
     const bool plugin_active = (p.state == plugin::PluginState::Active);

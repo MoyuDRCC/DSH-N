@@ -192,6 +192,9 @@ public:
   void setPluginWorkspaceSelection(std::string key);
   const std::wstring& pluginWorkspaceSearch() const noexcept { return plugin_workspace_search_; }
   void setPluginWorkspaceSearch(std::wstring search) { plugin_workspace_search_ = std::move(search); }
+  // 插件管理左侧导航宽度（对齐上游 228–320px，拖动松手后持久化到 ui_chat_state.json）
+  float pluginWorkspaceSidebarWidth() const noexcept { return plugin_workspace_sidebar_width_; }
+  void setPluginWorkspaceSidebarWidth(float width, bool persist = true);
   SessionFilterMode sessionFilterMode() const noexcept { return session_filter_mode_; }
   SessionGroupMode sessionGroupMode() const noexcept { return session_group_mode_; }
   SessionOrderMode sessionOrderMode() const noexcept { return session_order_mode_; }

@@ -196,8 +196,8 @@ void renderOfficialPluginRecommendationCard(
   std::string title_u8;
   std::string desc_u8;
   if (official_info.has_value()) {
-    title_u8 = en ? official_info->manifest.name_en : official_info->manifest.name_zh;
-    desc_u8 = en ? official_info->manifest.desc_en : official_info->manifest.desc_zh;
+    title_u8 = utf::wideToUtf8(translateUtf8Pair(official_info->manifest.name_zh, official_info->manifest.name_en));
+    desc_u8 = utf::wideToUtf8(translateUtf8Pair(official_info->manifest.desc_zh, official_info->manifest.desc_en));
   }
   if (connector_spec != nullptr) {
     if (title_u8.empty()) title_u8 = en ? connector_spec->title_en : connector_spec->title_zh;

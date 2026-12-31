@@ -735,6 +735,16 @@ void AppController::setPluginWorkspaceSelection(std::string key) {
   persistUiPrefsJsonAsync();
 }
 
+void AppController::setPluginWorkspaceSidebarWidth(float width, bool persist) {
+  const float next = std::clamp(std::round(width), 228.f, 320.f);
+  if (plugin_workspace_sidebar_width_ != next) {
+    plugin_workspace_sidebar_width_ = next;
+    notifyUiChanged();
+  }
+  // 拖动期间只改内存宽度；松手时即使宽度与开始时相同也要落盘（否则拖回原位会丢失最终宽度）
+  if (persist && !splitterLiveDraggingFlag()) persistUiPrefsJsonAsync();
+}
+
 // 凭据重置提示在确认前跨重启保留；重复的 --credentials-reset 或单实例转发不会叠加多条。
 void AppController::announceCredentialsReset() {
   const std::string notice = "credentials-reset";
@@ -803,6 +813,10 @@ void AppController::loadPersistedUiState() {
       if (pw.contains("selection") && pw["selection"].is_string()) {
         plugin_workspace_selection_ = pw["selection"].get<std::string>();
       }
+      if (pw.contains("sidebarWidth") && pw["sidebarWidth"].is_number()) {
+        const double width = pw["sidebarWidth"].get<double>();
+        if (std::isfinite(width)) plugin_workspace_sidebar_width_ = std::clamp(std::round(static_cast<float>(width)), 228.f, 320.f);
+      }
     }
     if (j.contains("drafts") && j["drafts"].is_object()) {
       for (const auto& [k, v] : j["drafts"].items()) {
@@ -839,7 +853,9 @@ void AppController::persistUiPrefsJsonAsync() {
   root["actionCardNoticeDismissed"] = action_card_notice_dismissed_;
   root["voiceOnboardingSeen"] = voice_onboarding_seen_;
   root["welcomeNotice"] = welcome_notice_;
-  root["pluginWorkspace"] = {{"tab", plugin_workspace_tab_}, {"selection", plugin_workspace_selection_}};
+  root["pluginWorkspace"] = {{"tab", plugin_workspace_tab_},
+                              {"selection", plugin_workspace_selection_},
+                              {"sidebarWidth", plugin_workspace_sidebar_width_}};
   nlohmann::json drafts = nlohmann::json::object();
   for (const auto& [k, st] : session_drafts_) {
     nlohmann::json d = nlohmann::json::object();

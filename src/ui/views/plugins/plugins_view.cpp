@@ -91,12 +91,11 @@ void renderPluginListCard(const std::shared_ptr<AppController>& ctrl,
                           const DshPalette& pal,
                           bool show_switch,
                           std::function<void()> on_open) {
-  const bool en = ctrl->isEnglish();
   const auto conn = ctrl->connectorsController();
   const bool is_official = p.manifest.official_connector;
   const bool sw_busy = is_official && conn && conn->isOfficialConnectorBusy(p.manifest.id);
-  const std::wstring title = utf::utf8ToWide(en ? p.manifest.name_en : p.manifest.name_zh);
-  const std::wstring desc = utf::utf8ToWide(en ? p.manifest.desc_en : p.manifest.desc_zh);
+  const std::wstring title = translateUtf8Pair(p.manifest.name_zh, p.manifest.name_en);
+  const std::wstring desc = translateUtf8Pair(p.manifest.desc_zh, p.manifest.desc_en);
   const bool is_problem = (p.state == plugin::PluginState::Failed || p.state == plugin::PluginState::BlockedByDependency);
 
   el::ui::Key(fnv1a64("plug_card:" + p.manifest.id), [&]() {
@@ -997,9 +996,11 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
         renderPluginWorkspaceThirdPartyTab(ctrl, pluginWorkspaceThirdPartyTabId(cur_tab), pal);
       });
     } else if (workspace_mode) {
-      const float right_pane_w = std::max(1.f, resolveCenterPaneWidth(ctrl) - kPluginWorkspaceSidebarWidth - 0.5f);
+      const float sidebar_w = ctrl->pluginWorkspaceSidebarWidth();
+      const float right_pane_w = std::max(1.f, resolveCenterPaneWidth(ctrl) - sidebar_w - 0.5f);
       const float hpad = right_pane_w < 560.f ? 20.f : kPluginWorkspaceDetailPaddingX;
       const float content_w = std::min(kPluginWorkspaceContentMaxWidth, std::max(120.f, right_pane_w - 2.f * hpad));
+      el::ui::Stack(el::Mod().fillMaxWidth().growWeight(1.f).clipContent(), [&]() {
       el::ui::Row(el::Mod().fillMaxWidth().growWeight(1.f).clipContent(), [&]() {
         el::ui::Key(pluginWorkspaceHash("plugins_workspace:sidebar"), [&]() {
           renderPluginWorkspaceSidebar(
@@ -1030,6 +1031,24 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
             });
           });
         });
+      });
+      // 覆盖在侧栏右缘的 10px 跨骑拖拽热区：支持指针拖动与键盘（←/→ 16px、Home/End）调宽
+      el::EmitSpec handle_layer;
+      handle_layer.kind = el::ComponentKind::Box;
+      handle_layer.layout = el::LayoutKind::Row;
+      handle_layer.hitTestable = false;
+      el::EmitSpec spacer;
+      spacer.kind = el::ComponentKind::Box;
+      spacer.layout = el::LayoutKind::Leaf;
+      spacer.hitTestable = false;
+      spacer.inert = true;
+      el::Emit(handle_layer, el::Mod().fillMaxSize(), [&]() {
+        el::Emit(spacer, el::Mod().fixedWidth(std::max(0.f, sidebar_w - 5.f)).fillMaxHeight());
+        renderVerticalDragSplitter(pal, false, sidebar_w, false,
+                                   [ctrl](float w) { ctrl->setPluginWorkspaceSidebarWidth(w); },
+                                   false, 10.f, 0.f, true,
+                                   kPluginWorkspaceSidebarMinWidth, kPluginWorkspaceSidebarMaxWidth);
+      });
       });
     } else {
       el::ui::Key(pluginWorkspaceHash(scroll_key), [&]() {

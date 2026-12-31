@@ -30,6 +30,41 @@ void appendIslandPart(SessionPanelSnapshot& out, const SessionPanelSection& sec)
   out.total_active += sec.active_count;
 }
 
+// 活动文案统一走控制器注入的 tr(zh,en)，非中英语种不再回退英文。
+std::wstring trLabel(const SessionActivityInputs& in, const wchar_t* zh, const wchar_t* en) {
+  if (in.tr) return in.tr(zh, en);
+  return std::wstring(in.english ? en : zh);
+}
+
+std::wstring trWithValue(const SessionActivityInputs& in, const wchar_t* zh, const wchar_t* en,
+                         std::wstring_view token, const std::wstring& value) {
+  std::wstring out = trLabel(in, zh, en);
+  const std::wstring tok(token);
+  const size_t pos = out.find(tok);
+  if (pos != std::wstring::npos) out.replace(pos, tok.size(), value);
+  return out;
+}
+
+// 后台任务悬停/行标题的类型兜底：与上游 job.hover.title.* 文案一致。
+std::wstring jobTitleForKind(const std::string& kind, const SessionActivityInputs& in) {
+  if (kind == "bash") return trLabel(in, L"Bash 任务", L"Bash job");
+  if (kind == "pwsh") return trLabel(in, L"PowerShell 任务", L"PowerShell job");
+  if (kind == "ssh") return trLabel(in, L"SSH 任务", L"SSH job");
+  if (kind == "terminal") return trLabel(in, L"终端任务", L"Terminal job");
+  if (kind == "subagent" || kind == "codex" || kind == "claude-code") {
+    return trLabel(in, L"子智能体任务", L"Subagent job");
+  }
+  const std::wstring k = utf::utf8ToWide(kind.empty() ? "other" : kind);
+  return in.english ? k + L" job" : k + L" 任务";
+}
+
+std::wstring subagentModeLabel(const std::string& mode, const SessionActivityInputs& in) {
+  if (mode == "external") return trLabel(in, L"外部任务", L"External task");
+  if (mode == "one-shot") return trLabel(in, L"一次性", L"one-shot");
+  if (mode == "continuable") return trLabel(in, L"可继续", L"continuable");
+  return trLabel(in, L"模式未知", L"unknown mode");
+}
+
 }  // namespace
 
 std::wstring abbreviateHomePathWide(std::string_view path_utf8) {
@@ -56,14 +91,13 @@ std::wstring abbreviateHomePathWide(std::string_view path_utf8) {
 
 SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) {
   SessionPanelSnapshot out;
-  const bool en = in.english;
 
   // 1) 环境（静态，固定第一；不参与活动排序/折叠预算）
   {
     SessionPanelSection sec;
     sec.id = "environment";
     sec.order = 0;
-    sec.label = en ? L"Environment" : L"环境";
+    sec.label = trLabel(in, L"环境", L"Environment");
     sec.activity = false;
     if (!in.workspace_id.empty() && !in.workspace_name.empty()) {
       SessionPanelRow row;
@@ -111,7 +145,7 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     SessionPanelSection sec;
     sec.id = "change-requests";
     sec.order = 100;
-    sec.label = en ? L"Change requests" : L"变更请求";
+    sec.label = trLabel(in, L"变更请求", L"Change requests");
     sec.activity = false;
     if (has_forge_list) {
       for (const auto& fr : *in.forge_change_requests) {
@@ -120,7 +154,7 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
         row.id = "pr-" + std::to_string(fr.number);
         row.title = L"#" + std::to_wstring(fr.number) + L" " + utf::utf8ToWide(fr.title);
         row.detail = utf::utf8ToWide(fr.head_branch);
-        if (fr.draft) row.detail = (en ? L"Draft" : L"草稿") + (row.detail.empty() ? L"" : L" · " + row.detail);
+        if (fr.draft) row.detail = trLabel(in, L"草稿", L"Draft") + (row.detail.empty() ? L"" : L" · " + row.detail);
         if (fr.number == in.forge_pr_number && !in.forge_checks_rollup.empty()) {
           row.extra_detail = utf::utf8ToWide(in.forge_checks_rollup);
         }
@@ -147,7 +181,7 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     SessionPanelSection sec;
     sec.id = "subagents";
     sec.order = 200;
-    sec.label = en ? L"Subagents" : L"子智能体";
+    sec.label = trLabel(in, L"子智能体", L"Subagents");
     std::unordered_set<std::string> seen;
     for (const auto& sa : *in.subagents) {
       const std::string row_id = sa.child_session_id.empty() ? sa.call_id : sa.child_session_id;
@@ -156,18 +190,34 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
       row.id = row_id;
       row.target_id = sa.child_session_id;
       row.title = !sa.role_title.empty() ? sa.role_title
-                                         : (!sa.name.empty() ? sa.name : (en ? L"Subagent" : L"子智能体"));
+                                         : (!sa.name.empty() ? sa.name : utf::utf8ToWide(row_id));
+      // 上游悬停行展示名称（存在描述时的 agent 名称）；祖先路径数据层暂缺，不强行拼接。
+      row.hover_detail = (!sa.role_title.empty() && !sa.name.empty())
+                             ? trWithValue(in, L"名称：{name}", L"Name: {name}", L"{name}", sa.name)
+                             : std::wstring{};
       row.detail = sa.prompt_preview;
       row.extra_detail = sa.result_summary;
       const bool external = sa.external || sa.mode == "external";
+      row.external = external;
       row.status = external ? SessionActivityStatus::Inactive
                             : (sa.running ? SessionActivityStatus::Running
                                           : (sa.last_turn_completed ? SessionActivityStatus::Done : SessionActivityStatus::Inactive));
+      // 状态行 = 活动状态 · 模式；外部任务没有活动状态，只显示模式。
+      std::wstring activity_label;
+      if (!external) {
+        if (row.status == SessionActivityStatus::Running) activity_label = trLabel(in, L"正在运行", L"running");
+        else if (row.status == SessionActivityStatus::Done) activity_label = trLabel(in, L"已完成", L"completed");
+        else activity_label = trLabel(in, L"当前未运行", L"not running");
+      }
+      const std::wstring mode_label = subagentModeLabel(sa.mode, in);
+      row.status_text = activity_label.empty() ? mode_label : activity_label + L" · " + mode_label;
       row.duration_ms = external ? 0 : sa.duration_ms;
       row.total_tokens = external ? 0 : sa.total_tokens;
       int64_t at = 0;
       if (row.status == SessionActivityStatus::Running) at = sa.active_since_ms > 0 ? sa.active_since_ms : sa.started_at_ms;
-      else if (row.status == SessionActivityStatus::Done) at = sa.ended_at_ms;
+      else if (row.status == SessionActivityStatus::Done) at = sa.ended_at_ms > 0 ? sa.ended_at_ms : sa.started_at_ms;
+      // inactive 行也保留时间戳用于排序：优先最近一轮结束时间，其次 catalog 创建时间。
+      else at = sa.ended_at_ms > 0 ? sa.ended_at_ms : sa.started_at_ms;
       if (at > 0) row.time = {ActivityTimeKind::Timestamp, at, {}};
       row.clickable = !sa.child_session_id.empty() && !external;
       if (isActivityIslandCounted(row.status)) ++sec.active_count;
@@ -183,19 +233,19 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     SessionPanelSection sec;
     sec.id = "sidechat";
     sec.order = 220;
-    sec.label = en ? L"Side conversations" : L"侧边对话";
+    sec.label = trLabel(in, L"侧边对话", L"Side conversations");
     for (const auto& s : *in.all_sessions) {
       if (s.archived || s.blank || s.origin != "side" || s.parent_session_id != in.session_id) continue;
       SessionPanelRow row;
       row.id = s.id;
       row.target_id = s.id;
-      row.title = s.title.empty() ? (en ? L"Side conversation" : L"侧边对话") : s.title;
+      row.title = s.title.empty() ? trLabel(in, L"侧边对话", L"Side conversation") : s.title;
       // pending_interaction 全局已分三值；总类仍是 Attention，文案单独区分审批/计划审核/提问。
       if (!s.pending_interaction.empty()) {
         row.status = SessionActivityStatus::Attention;
-        if (s.pending_interaction == "approval") row.status_text = en ? L"Awaiting approval" : L"待审批";
-        else if (s.pending_interaction == "plan") row.status_text = en ? L"Plan review" : L"计划待审";
-        else if (s.pending_interaction == "question") row.status_text = en ? L"Awaiting reply" : L"待回答";
+        if (s.pending_interaction == "approval") row.status_text = trLabel(in, L"待审批", L"Awaiting approval");
+        else if (s.pending_interaction == "plan") row.status_text = trLabel(in, L"计划待审", L"Plan review");
+        else if (s.pending_interaction == "question") row.status_text = trLabel(in, L"待回答", L"Awaiting reply");
       } else if (s.running_bg) {
         row.status = SessionActivityStatus::Running;
       } else {
@@ -216,7 +266,7 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     SessionPanelSection sec;
     sec.id = "shared-tasks";
     sec.order = 250;
-    sec.label = en ? L"Shared tasks" : L"共享任务";
+    sec.label = trLabel(in, L"共享任务", L"Shared tasks");
     for (const auto& tk : in.team->tasks) {
       if (tk.status == "deleted") continue;
       SessionPanelRow row;
@@ -226,20 +276,28 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
         row.detail = utf::utf8ToWide(*tk.owner_name);
       } else if (tk.owner_id.has_value() && !tk.owner_id->empty()) {
         row.detail = utf::utf8ToWide(*tk.owner_id);
+      } else {
+        row.detail = trLabel(in, L"未分配", L"Unassigned");
       }
       row.extra_detail = utf::utf8ToWide(tk.description);
       row.blocked = (!tk.blocked_by.empty() && !tk.ready && tk.status == "pending");
       if (tk.status == "in_progress") row.status = SessionActivityStatus::Running;
       else if (tk.status == "completed") row.status = SessionActivityStatus::Done;
       else row.status = SessionActivityStatus::Waiting;  // pending 与 blocked 都是 waiting
+      // 悬停状态文案与上游 TeamBoard 一致；blocked 是 pending 且未就绪的专用文案。
+      if (row.blocked) row.status_text = trLabel(in, L"已阻塞", L"Blocked");
+      else if (tk.status == "in_progress") row.status_text = trLabel(in, L"进行中", L"In progress");
+      else if (tk.status == "completed") row.status_text = trLabel(in, L"已完成", L"Completed");
+      else row.status_text = trLabel(in, L"待处理", L"Pending");
+      row.expandable = true;
       if (row.status == SessionActivityStatus::Running) ++sec.active_count;
       sec.rows.push_back(std::move(row));
     }
     if (in.team->failure.has_value() && !in.team->failure->empty()) {
       SessionPanelRow fail;
       fail.id = "__team_failure__";
-      fail.title = utf::utf8ToWide(*in.team->failure);
-      fail.detail = utf::utf8ToWide(*in.team->failure);
+      // 失败合成行使用本地化前缀，detail 不再重复同一 message，且不提供展开。
+      fail.title = trWithValue(in, L"任务板失败：{message}", L"Board failure: {message}", L"{message}", utf::utf8ToWide(*in.team->failure));
       fail.status = SessionActivityStatus::Attention;
       sec.rows.push_back(std::move(fail));
     }
@@ -253,27 +311,52 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     SessionPanelSection sec;
     sec.id = "background-jobs";
     sec.order = 300;
-    sec.label = en ? L"Background jobs" : L"后台任务";
+    sec.label = trLabel(in, L"后台任务", L"Background jobs");
     for (const auto& jb : *in.jobs) {
       SessionPanelRow row;
       row.id = jb.id;
       row.target_id = jb.id;
-      row.title = !jb.command.empty() ? jb.command : utf::utf8ToWide(jb.id);
+      const std::wstring description_w = utf::utf8ToWide(jb.description);
+      // 行标题优先 description，次选完整 command；悬停标题在 description 缺省时用本地化类型名。
+      row.title = !description_w.empty() ? description_w
+                                         : (!jb.command.empty() ? jb.command : utf::utf8ToWide(jb.id));
+      row.hover_title = !description_w.empty() ? description_w : jobTitleForKind(jb.kind, in);
+      row.command = jb.command;
+      row.exit_code = jb.exit_code;
       row.extra_detail = jb.output_preview;
       switch (jb.state) {
-        case SessionJobState::Running: row.status = SessionActivityStatus::Running; break;
+        case SessionJobState::Running:
+          row.status = SessionActivityStatus::Running;
+          row.status_text = trLabel(in, L"运行中", L"Running");
+          break;
         case SessionJobState::Stopping:
           row.status = SessionActivityStatus::Running;
-          row.status_text = en ? L"Stopping" : L"正在停止";
+          row.status_text = trLabel(in, L"正在停止", L"Stopping");
           break;
-        case SessionJobState::Completed: row.status = SessionActivityStatus::Done; break;
-        case SessionJobState::Failed: row.status = SessionActivityStatus::Failed; break;
-        case SessionJobState::Canceled: row.status = SessionActivityStatus::Canceled; break;
+        case SessionJobState::Completed:
+          // 非零退出码的上游 completed 映射为 failed（与 activityStatusOf 一致）。
+          row.status = jb.exit_code != 0 ? SessionActivityStatus::Failed : SessionActivityStatus::Done;
+          row.status_text = row.status == SessionActivityStatus::Failed
+                                ? trLabel(in, L"已失败", L"Failed")
+                                : trLabel(in, L"已完成", L"Completed");
+          break;
+        case SessionJobState::Failed:
+          row.status = SessionActivityStatus::Failed;
+          row.status_text = trLabel(in, L"已失败", L"Failed");
+          break;
+        case SessionJobState::Canceled:
+          row.status = SessionActivityStatus::Canceled;
+          row.status_text = trLabel(in, L"已被用户取消", L"Cancelled by user");
+          break;
       }
       row.may_stop = jb.may_stop && jb.state == SessionJobState::Running;
       row.has_output = jb.state == SessionJobState::Running || jb.state == SessionJobState::Stopping ||
                        jb.has_output || !jb.output_preview.empty();
       row.fold_weight = (jb.state == SessionJobState::Running || jb.state == SessionJobState::Stopping) ? 1.0 : 0.0;
+      // 已结束任务记录耗时（finished - started），供悬停卡展示。
+      if (jb.finished_at_ms > jb.started_at_ms && jb.started_at_ms > 0) {
+        row.duration_ms = jb.finished_at_ms - jb.started_at_ms;
+      }
       row.clickable = row.has_output;
       const int64_t at = jb.state == SessionJobState::Running ? jb.started_at_ms
                                     : (jb.finished_at_ms > 0 ? jb.finished_at_ms : jb.started_at_ms);
@@ -295,7 +378,7 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     SessionPanelSection sec;
     sec.id = "computer-use-apps";
     sec.order = 400;
-    sec.label = en ? L"Computer use" : L"自动电脑操作";
+    sec.label = trLabel(in, L"自动电脑操作", L"Computer use");
     for (const auto& app : *in.cua_apps) {
       SessionPanelRow row;
       row.id = app.app_id;
@@ -305,16 +388,16 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
       row.icon_png_path = app.icon_png_path;
       if (app.status == plugin::CuaSessionAppStatus::Running) {
         row.status = SessionActivityStatus::Running;
-        row.status_text = en ? L"Active" : L"操作中";
+        row.status_text = trLabel(in, L"操作中", L"Active");
         row.time = {ActivityTimeKind::Label, 0, row.status_text};
         ++sec.active_count;
       } else if (app.status == plugin::CuaSessionAppStatus::Done) {
         row.status = SessionActivityStatus::Done;
-        row.status_text = en ? L"Idle" : L"空闲";
+        row.status_text = trLabel(in, L"空闲", L"Idle");
         row.time = {ActivityTimeKind::Timestamp, app.last_used_at_ms, {}};
       } else {
         row.status = SessionActivityStatus::Inactive;
-        row.status_text = en ? L"Finished" : L"已结束";
+        row.status_text = trLabel(in, L"已结束", L"Finished");
         row.time = {ActivityTimeKind::Label, 0, row.status_text};
       }
       row.clickable = false;  // CUA 行没有 Goto / Expand / Stop

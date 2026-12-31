@@ -177,8 +177,8 @@ void renderStagedPluginSchemaForm(const std::shared_ptr<AppController>& ctrl,
           const size_t total = p.manifest.config_schema.size();
           for (size_t idx = 0; idx < total; ++idx) {
             const auto& f = p.manifest.config_schema[idx];
-            const std::wstring title = utf::utf8ToWide(en ? f.title_en : f.title_zh);
-            const std::wstring desc = utf::utf8ToWide(en ? f.desc_en : f.desc_zh);
+            const std::wstring title = translateUtf8Pair(f.title_zh, f.title_en);
+            const std::wstring desc = translateUtf8Pair(f.desc_zh, f.desc_en);
 
             el::ui::Key(pluginFormKeyHash("sf_row:" + p.manifest.id + ":" + f.key), [&]() {
               if (f.kind == plugin::ConfigFieldKind::Bool) {
@@ -190,10 +190,15 @@ void renderStagedPluginSchemaForm(const std::shared_ptr<AppController>& ctrl,
                             draft_st.set(std::move(d));
                           });
               } else if (f.kind == plugin::ConfigFieldKind::Select) {
-                const auto& src_opts = (en && !f.options_en.empty()) ? f.options_en : f.options;
                 std::vector<el::ui::SelectOption> opts;
-                opts.reserve(src_opts.size());
-                for (const auto& [ov, ol] : src_opts) opts.push_back({utf::utf8ToWide(ol), utf::utf8ToWide(ov)});
+                opts.reserve(f.options.size());
+                for (const auto& [ov, ol] : f.options) {
+                  std::string en_label = ol;
+                  for (const auto& [ev, el_lbl] : f.options_en) {
+                    if (ev == ov) { en_label = el_lbl; break; }
+                  }
+                  opts.push_back({translateUtf8Pair(ol, en_label), utf::utf8ToWide(ov)});
+                }
                 fx.select(f.key, title, opts, snap.selects.contains(f.key) ? snap.selects.at(f.key) : std::string{},
                           desc, [draft_st, key = f.key](std::string v) mutable {
                             auto d = draft_st.peek();

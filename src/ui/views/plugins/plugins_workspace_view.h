@@ -57,11 +57,10 @@ inline void renderPluginWorkspaceText(std::wstring_view text, float size, int we
   el::ui::Text(tp, std::move(mod));
 }
 
-inline std::wstring pluginWorkspaceLocalizedLabel(const plugin::PluginRuntimeInfo& p, bool en) {
-  std::string s = en ? p.manifest.name_en : p.manifest.name_zh;
-  if (s.empty()) s = en ? p.manifest.name_zh : p.manifest.name_en;
-  if (s.empty()) s = p.manifest.id;
-  return utf::utf8ToWide(s);
+inline std::wstring pluginWorkspaceLocalizedLabel(const plugin::PluginRuntimeInfo& p, bool /*en*/) {
+  std::wstring label = translateUtf8Pair(p.manifest.name_zh, p.manifest.name_en);
+  if (label.empty()) label = utf::utf8ToWide(p.manifest.id);
+  return label;
 }
 
 inline PluginWorkspaceEntry makePluginWorkspaceEntry(const plugin::PluginRuntimeInfo& p, bool en,
@@ -81,10 +80,12 @@ inline PluginWorkspaceEntry makePluginWorkspaceEntry(const plugin::PluginRuntime
   };
   add_title(p.manifest.name_zh);
   add_title(p.manifest.name_en);
+  add_title(utf::wideToUtf8(translateUtf8Pair(p.manifest.name_zh, p.manifest.name_en)));
   add_title(p.manifest.id);
   add_title(p.manifest.package_name);
   add_title(p.manifest.desc_zh);
   add_title(p.manifest.desc_en);
+  add_title(utf::wideToUtf8(translateUtf8Pair(p.manifest.desc_zh, p.manifest.desc_en)));
   return entry;
 }
 
@@ -218,7 +219,7 @@ inline void renderPluginWorkspaceSidebar(const std::shared_ptr<AppController>& c
                                          std::function<void(std::wstring)> on_search_change,
                                          const PluginWorkspaceNavCallbacks& callbacks) {
   const std::vector<PluginWorkspaceGroup> filtered = filterPluginWorkspaceGroups(groups, query);
-  el::ui::Column(el::Mod().fixedWidth(kPluginWorkspaceSidebarWidth).fillMaxHeight(), [&]() {
+  el::ui::Column(el::Mod().fixedWidth(ctrl->pluginWorkspaceSidebarWidth()).fillMaxHeight(), [&]() {
     // 搜索框固定在左栏顶部，不随导航分组滚动
     el::ui::Column(el::Mod().fillMaxWidth().padding(14.f, 14.f, 14.f, 10.f), [&]() {
       el::ui::Row(el::Mod().fillMaxWidth().fixedHeight(kPluginWorkspaceSearchHeight)

@@ -57,8 +57,6 @@
   void setItemCollapsed(uint64_t stable_id, bool collapsed);
   bool hasUserCollapsedOverride(uint64_t stable_id) const;
   MarkdownImageCache& markdownImageCache();
-  void markSettledJobsCleared(const std::string& session_id, const std::vector<std::string>& job_ids);
-  bool isSettledJobCleared(const std::string& session_id, const std::string& job_id) const;
   void resolveApproval(bool approved, std::string reason = {}, bool always_allow = false);
   void resolveUserQuestion(bool cancelled, std::vector<std::vector<std::string>> answers = {});
   bool holdUserQuestionDeadline();
@@ -642,6 +640,7 @@ private:
   std::string plugin_workspace_tab_ = "installed";
   std::string plugin_workspace_selection_;
   std::wstring plugin_workspace_search_;
+  float plugin_workspace_sidebar_width_ = 228.f;
   ConversationTab conversation_tab_ = ConversationTab::Chat;
   SettingsSection settings_section_ = SettingsSection::General;
   std::string settings_plugin_section_;
@@ -706,7 +705,6 @@ private:
   std::vector<ChatDisplayItem> active_items_;
   std::unordered_map<uint64_t, bool> collapsed_groups_;
   std::unordered_map<uint64_t, bool> user_collapsed_overrides_;
-  std::unordered_map<std::string, std::unordered_set<std::string>> cleared_settled_jobs_;
   std::unique_ptr<MarkdownImageCache> md_image_cache_;
   std::vector<TurnNavItem> active_turn_nav_;
   std::vector<TodoItemView> active_todos_;

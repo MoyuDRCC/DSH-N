@@ -210,7 +210,7 @@ public:
 
     const std::string cmd_label = std::string(term_id) + ": " + (input.empty() ? "(input)" : std::string(input));
     auto [job_id, handle] = exec::BackgroundJobManager::shared().createVirtualJob(
-        std::string(owner_session_id), cmd_label, "pty-send", std::move(cwd));
+        std::string(owner_session_id), cmd_label, std::string{}, std::move(cwd), "terminal");
 
     const int64_t eff_timeout = std::clamp<int64_t>(timeout_ms, 100, 600'000);
     auto self = shared_from_this();

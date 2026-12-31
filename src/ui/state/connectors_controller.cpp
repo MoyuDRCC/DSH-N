@@ -29,8 +29,8 @@ std::string resolveConnectorId(const std::shared_ptr<AppController>& ctrl, std::
 std::wstring connectorDisplayName(const std::shared_ptr<AppController>& ctrl, std::string_view id) {
   const bool en = ctrl->isEnglish();
   if (auto info = ctrl->pluginManager().getPluginInfo(id)) {
-    const std::string& n = en ? info->manifest.name_en : info->manifest.name_zh;
-    if (!n.empty()) return utf::utf8ToWide(n);
+    std::wstring n = translateUtf8Pair(info->manifest.name_zh, info->manifest.name_en);
+    if (!n.empty()) return n;
   }
   if (const auto* spec = plugin::findOfficialConnectorById(id)) {
     const std::string& n = en ? spec->title_en : spec->title_zh;

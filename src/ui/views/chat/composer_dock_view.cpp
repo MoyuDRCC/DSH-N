@@ -581,9 +581,9 @@ void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl,
   });
 }
 
-void renderComposerTodoBar(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
+void renderComposerTodoBar(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal, float card_w) {
   renderComposerGoalBar(ctrl, pal);
-  ctrl->uiPluginHost().renderComposerTopDockSlot(pal);
+  ctrl->uiPluginHost().renderComposerTopDockSlot(pal, card_w);
   // React 座位 conversation.composer.dock：composer 上方 dock 的插件组件（无条目时不占位）
   ctrl->uiPluginHost().renderSeat(pal, "conversation.composer.dock", 48.f);
   // React 座位 conversation.input.dock：输入条 dock 的插件组件（todo/queue 等），无条目时不占位

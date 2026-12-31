@@ -109,7 +109,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
   }
 
   renderComposerSeat(ctrl, pal, max_w, is_hero, [&]() {
-    renderComposerTodoBar(ctrl, pal);
+    renderComposerTodoBar(ctrl, pal, max_w);
 
     auto card_vis = std::make_shared<DshComposerCardVisual>();
     // 输入框主面在明暗主题均与 layer-2 相同；描边取 border-l2；双层柔光均为 3% 黑

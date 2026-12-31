@@ -977,6 +977,7 @@ bool renderBuiltinPluginCustomConfigCard(const std::shared_ptr<AppController>& c
   if (p.manifest.id == "timeline") { renderTimelineConfigCard(ctrl, p, pal); return true; }
   if (p.manifest.id == "voice-input") { renderVoiceInputConfigCard(ctrl, p, pal); return true; }
   if (p.manifest.id == "read-aloud") { renderReadAloudConfigCard(ctrl, p, pal); return true; }
+  if (p.manifest.id == "auto-review") { renderAutoReviewConfigCard(ctrl, p, pal); return true; }
   return false;
 }
 

@@ -215,6 +215,7 @@ std::vector<SubagentSpawnRecord> buildSubagentCatalog(
 SessionPanelSnapshot AppController::buildActiveSessionPanelSnapshot() {
   SessionActivityInputs in;
   in.english = isEnglish();
+  in.tr = [this](const wchar_t* zh, const wchar_t* en) { return std::wstring(tr(zh, en)); };
   in.session_id = active_session_id_;
   in.workspace_utf8 = utf::wideToUtf8(active_workspace_w_);
   if (workspace_registry_) {
@@ -356,7 +357,6 @@ SessionPanelSnapshot AppController::buildActiveSessionPanelSnapshot() {
   std::vector<SessionJobSummary> session_jobs;
   if (!active_session_id_.empty()) {
     for (const auto& j : exec::BackgroundJobManager::shared().listJobs(active_session_id_)) {
-      if (!j.isRunning() && isSettledJobCleared(active_session_id_, j.job_id)) continue;
       SessionJobState state = SessionJobState::Running;
       switch (j.lifecycle) {
         case exec::JobLifecycle::Running: state = SessionJobState::Running; break;
@@ -369,6 +369,8 @@ SessionPanelSnapshot AppController::buildActiveSessionPanelSnapshot() {
       summary.id = j.job_id;
       summary.session_id = j.session_id;
       summary.command = utf::utf8ToWide(j.command);
+      summary.description = j.description;
+      summary.kind = j.kind;
       summary.state = state;
       summary.exit_code = j.exit_code;
       summary.started_at_ms = j.started_at_ms;

@@ -934,8 +934,8 @@ void UiPluginHost::renderSchemaConfigForm(const plugin::PluginRuntimeInfo& info,
     const size_t total = info.manifest.config_schema.size();
     for (size_t idx = 0; idx < total; ++idx) {
       const auto& field = info.manifest.config_schema[idx];
-      const std::wstring title = utf::utf8ToWide(en ? field.title_en : field.title_zh);
-      const std::wstring desc = utf::utf8ToWide(en ? field.desc_en : field.desc_zh);
+      const std::wstring title = translateUtf8Pair(field.title_zh, field.title_en);
+      const std::wstring desc = translateUtf8Pair(field.desc_zh, field.desc_en);
       const nlohmann::json cur_val = info.current_config.contains(field.key) ? info.current_config[field.key] : field.default_value;
 
       el::ui::Key(fnv1a64("host_sf:" + info.manifest.id + ":" + field.key), [&]() {
@@ -954,10 +954,15 @@ void UiPluginHost::renderSchemaConfigForm(const plugin::PluginRuntimeInfo& info,
               };
               el::ui::Switch(sw);
             } else if (field.kind == plugin::ConfigFieldKind::Select && !field.options.empty()) {
-              const auto& src_opts = (en && !field.options_en.empty()) ? field.options_en : field.options;
               std::vector<el::ui::SelectOption> opts;
-              opts.reserve(src_opts.size());
-              for (const auto& [ov, ol] : src_opts) opts.push_back({utf::utf8ToWide(ol), utf::utf8ToWide(ov)});
+              opts.reserve(field.options.size());
+              for (const auto& [ov, ol] : field.options) {
+                std::string en_label = ol;
+                for (const auto& [ev, el_lbl] : field.options_en) {
+                  if (ev == ov) { en_label = el_lbl; break; }
+                }
+                opts.push_back({translateUtf8Pair(ol, en_label), utf::utf8ToWide(ov)});
+              }
               emitSelect(&opts, utf::utf8ToWide(cur_val.is_string() ? cur_val.get<std::string>() : std::string{}),
                          [alive = std::weak_ptr<AliveGuard>(alive_guard_), pid = info.manifest.id, key = field.key](std::wstring v) {
                            if (auto g = alive.lock(); g && g->alive.load(std::memory_order_acquire) && g->bridge) g->bridge->savePluginConfig(pid, {{key, utf::wideToUtf8(v)}});

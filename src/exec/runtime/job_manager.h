@@ -37,6 +37,7 @@ struct JobView {
   std::string session_id;
   std::string command;
   std::string description;
+  std::string kind;               // 任务类型（bash/pwsh/ssh/terminal/subagent）
   std::string cwd;
   JobLifecycle lifecycle = JobLifecycle::Running;
   int exit_code = 0;
@@ -108,14 +109,16 @@ public:
                            std::string cwd,
                            std::shared_ptr<ManagedProcess> proc,
                            uint64_t initial_out_cursor = 0,
-                           uint64_t initial_err_cursor = 0);
+                           uint64_t initial_err_cursor = 0,
+                           std::string kind = "other");
 
 // 注册进程内受管后台作业（如 run_in_background），返回 {job_id, handle}
   std::pair<std::string, std::shared_ptr<VirtualJobHandle>> createVirtualJob(
       std::string session_id,
       std::string command,
       std::string description,
-      std::string cwd);
+      std::string cwd,
+      std::string kind = "other");
 
   Result<JobOutputChunk> readOutput(std::string_view job_id,
                                     bool wait,

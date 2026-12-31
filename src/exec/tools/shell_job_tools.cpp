@@ -491,6 +491,9 @@ public:
     const std::string desc = parsed.description.value_or(std::string{});
     const bool run_bg = parsed.run_in_background;
     const bool has_explicit_cwd = !req.cwd.empty();
+    const auto host_shell_kind = detectHostShellRuntime().kind;
+    const std::string job_kind = (host_shell_kind == ShellKind::Pwsh7 || host_shell_kind == ShellKind::PowerShell5)
+                                     ? "pwsh" : "bash";
 
     if (has_explicit_cwd) {
       if (!w->isRemote() && want_full_access) {
@@ -589,7 +592,7 @@ public:
 
     if (run_bg) {
       const std::string job_id = BackgroundJobManager::shared().adoptProcess(
-          ctx.session_id, raw_command, desc, effective_cwd, proc, 0, 0);
+          ctx.session_id, raw_command, desc, effective_cwd, proc, 0, 0, job_kind);
       if (ctx.emit_session_event) {
         const std::string label = desc.empty() ? utf::truncateUtf8Safe(raw_command, 80, "…") : desc;
         nlohmann::json ev = {
@@ -651,7 +654,7 @@ public:
         const CappedStream err_so_far =
             capStreamOutput(proc->stderrBuffer().readDelta(err_cur), "stderr", limits.max_output_bytes, ctx.dsh_home);
         const std::string job_id = BackgroundJobManager::shared().adoptProcess(
-            ctx.session_id, raw_command, desc, effective_cwd, proc, out_cur, err_cur);
+            ctx.session_id, raw_command, desc, effective_cwd, proc, out_cur, err_cur, job_kind);
         if (ctx.emit_session_event) {
           const std::string label = desc.empty() ? utf::truncateUtf8Safe(raw_command, 80, "…") : desc;
           nlohmann::json ev = {

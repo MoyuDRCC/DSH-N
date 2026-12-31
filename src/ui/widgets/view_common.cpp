@@ -736,7 +736,10 @@ void renderVerticalDragSplitter(const DshPalette& pal,
                                 std::function<void(float)> on_width_change,
                                 bool show_hover_grip,
                                 float hit_width,
-                                float offset_x) {
+                                float offset_x,
+                                bool keyboard_resizable,
+                                float min_width,
+                                float max_width) {
   auto dragging = el::ui::UseState(false);
   auto start_x = el::ui::UseState(0.f);
   auto start_w = el::ui::UseState(0.f);
@@ -759,8 +762,25 @@ void renderVerticalDragSplitter(const DshPalette& pal,
   spec.draw = drawDragSplitter;
   spec.interactionPaint = show_hover_grip ? el::InteractionPaintPolicy::Animated : el::InteractionPaintPolicy::None;
   spec.hitTestable = true;
-  spec.onEvent = [dragging, start_x, start_w, current_width, drag_grows_left,
-                  cb = std::move(on_width_change)](el::Event& ev) mutable -> bool {
+  spec.focusable = keyboard_resizable;
+  spec.onEvent = [dragging, start_x, start_w, current_width, drag_grows_left, keyboard_resizable,
+                  min_width, max_width, cb = std::move(on_width_change)](el::Event& ev) mutable -> bool {
+    if (keyboard_resizable && ev.type == el::EventType::KeyDown) {
+      // 键盘调宽与上游保持一致：左右 16px 步进，Home/End 到范围端点
+      float next = current_width;
+      if (ev.vk == el::Key::kLeft) next = current_width - 16.f;
+      else if (ev.vk == el::Key::kRight) next = current_width + 16.f;
+      else if (ev.vk == el::Key::kHome && min_width > 0.f) next = min_width;
+      else if (ev.vk == el::Key::kEnd && max_width > 0.f) next = max_width;
+      else return false;
+      next = std::round(next);
+      if (max_width > 0.f) next = std::min(next, max_width);
+      if (min_width > 0.f) next = std::max(next, min_width);
+      AppController::splitterLiveDraggingFlag() = false;
+      if (cb) cb(next);
+      ev.stop();
+      return true;
+    }
     if (ev.type == el::EventType::PointerDown && ev.button == 0) {
       dragging.set(true);
       // 必须使用窗口绝对坐标 windowPos.x，避免分隔条随宽度移动后局部坐标 pos.x 产生反馈振荡抖动

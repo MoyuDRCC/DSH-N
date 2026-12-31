@@ -623,7 +623,7 @@ private:
     if (run_in_background) {
       if (!coordinator_) return {"subagent task coordinator is unavailable.", true};
       auto [job_id, vjob] = exec::BackgroundJobManager::shared().createVirtualJob(
-          ctx.session_id, "codex: " + desc, desc, effective_cwd);
+          ctx.session_id, "codex: " + desc, desc, effective_cwd, "subagent");
       const bool scheduled = coordinator_->submit([vjob, cfg, prompt, effective_cwd](std::stop_token plugin_stop) {
         std::stop_source combined;
         std::stop_callback cb_plugin(plugin_stop, [&]() { combined.request_stop(); });
@@ -720,7 +720,7 @@ private:
         return {"subagent task coordinator is unavailable.", true};
       }
       auto [job_id, vjob] = exec::BackgroundJobManager::shared().createVirtualJob(
-          ctx.session_id, "claude-code: " + desc, desc, effective_cwd);
+          ctx.session_id, "claude-code: " + desc, desc, effective_cwd, "subagent");
       // 后台任务同样经虚拟作业与协调器托管，结束后通过 stream-json 解析器提取最终答案或结构化诊断
       const bool scheduled = coordinator_->submit(
           [vjob, proc, cfg, timeout_ms = req.timeout_ms, owned_temp = std::move(owned_temp)](

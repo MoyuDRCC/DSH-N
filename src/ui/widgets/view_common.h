@@ -117,7 +117,10 @@ void renderVerticalDragSplitter(const DshPalette& pal,
                                 std::function<void(float)> on_width_change,
                                 bool show_hover_grip = true,
                                 float hit_width = 10.f,
-                                float offset_x = 0.f);
+                                float offset_x = 0.f,
+                                bool keyboard_resizable = false,
+                                float min_width = 0.f,
+                                float max_width = 0.f);
 
 // 非交互穿透纵向线性渐变遮罩（用于列表/消息流边缘渐隐）
 void renderVerticalFadeMask(el::Color top_color, el::Color bottom_color, float height);

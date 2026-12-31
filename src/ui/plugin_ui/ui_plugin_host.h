@@ -195,7 +195,7 @@ public:
 
   // 5) Composer 顶部时间线任务条、Hero 新会话工作树开关与左右扩展槽位（工作树分支胶囊、原生麦克风语音输入）
   void renderHeroWorktreeSlot(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
-  void renderComposerTopDockSlot(const DshPalette& pal);
+  void renderComposerTopDockSlot(const DshPalette& pal, float card_w);
   void renderComposerLeftSlot(const DshPalette& pal);
   void renderComposerRightSlot(const DshPalette& pal);
   void renderMessageActionsSlot(std::wstring_view message_text, const DshPalette& pal);

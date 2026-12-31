@@ -16,7 +16,8 @@
 namespace dsh::ui {
 
 inline constexpr float kPluginWorkspaceHeaderHeight = 52.f;
-inline constexpr float kPluginWorkspaceSidebarWidth = 212.f;
+inline constexpr float kPluginWorkspaceSidebarMinWidth = 228.f;
+inline constexpr float kPluginWorkspaceSidebarMaxWidth = 320.f;
 inline constexpr float kPluginWorkspaceContentMaxWidth = 960.f;
 inline constexpr float kPluginWorkspaceDetailPaddingTop = 44.f;
 inline constexpr float kPluginWorkspaceDetailPaddingX = 40.f;

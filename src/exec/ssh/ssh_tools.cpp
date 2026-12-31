@@ -262,7 +262,7 @@ public:
     const std::string job_cwd_label = "ssh://" + host_id + cwd;
     if (run_bg) {
       const std::string jid = BackgroundJobManager::shared().adoptProcess(
-          ctx.session_id, command, desc, job_cwd_label, proc, 0, 0);
+          ctx.session_id, command, desc, job_cwd_label, proc, 0, 0, "ssh");
       if (ctx.emit_session_event) {
         const std::string label = desc.empty() ? (host_id + ": " + utf::truncateUtf8Safe(command, 64, "…")) : desc;
         nlohmann::json ev = {
@@ -297,7 +297,7 @@ public:
       const std::string err_so_far =
           capSshStreamOutput(proc->stderrBuffer().readDelta(err_cur), "stderr", limits.max_output_bytes, ctx.dsh_home);
       const std::string jid = BackgroundJobManager::shared().adoptProcess(
-          ctx.session_id, command, desc, job_cwd_label, proc, out_cur, err_cur);
+          ctx.session_id, command, desc, job_cwd_label, proc, out_cur, err_cur, "ssh");
       if (ctx.emit_session_event) {
         const std::string label = desc.empty() ? (host_id + ": " + utf::truncateUtf8Safe(command, 64, "…")) : desc;
         nlohmann::json ev = {

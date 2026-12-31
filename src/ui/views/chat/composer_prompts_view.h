@@ -60,7 +60,7 @@ void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl,
                              const std::vector<AppController::QueuedPromptItem>* preloaded_items = nullptr);
 
 // 输入框上方可折叠 Todo 任务进度汇总条（默认折叠，展开显示三态圆点清单）
-void renderComposerTodoBar(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
+void renderComposerTodoBar(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal, float card_w);
 
 // 图片附件放大预览灯箱弹窗
 void renderAttachmentLightbox(const std::shared_ptr<AppController>& ctrl,

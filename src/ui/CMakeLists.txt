@@ -268,6 +268,7 @@ add_library(dsh_ui STATIC
   views/settings/models_catalog.cpp
   views/settings/models_editor.cpp
   views/settings/models_form_sections.cpp
+  views/plugins/auto_review_config_card.cpp
   views/plugins/connector_account_view.cpp
   views/plugins/connectors_tab_view.cpp
   views/plugins/cua_cast_window.cpp

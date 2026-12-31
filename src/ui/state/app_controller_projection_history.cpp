@@ -458,20 +458,6 @@ MarkdownImageCache& AppController::markdownImageCache() {
   return *md_image_cache_;
 }
 
-void AppController::markSettledJobsCleared(const std::string& session_id,
-                                           const std::vector<std::string>& job_ids) {
-  auto& set = cleared_settled_jobs_[session_id];
-  for (const auto& id : job_ids) {
-    if (!id.empty()) set.insert(id);
-  }
-  notifyUiChanged();
-}
-
-bool AppController::isSettledJobCleared(const std::string& session_id,
-                                        const std::string& job_id) const {
-  auto it = cleared_settled_jobs_.find(session_id);
-  return it != cleared_settled_jobs_.end() && it->second.contains(job_id);
-}
 
 void AppController::foldPreviousTurnsForNextInput() {
   // 下次有新消息时收起：发送瞬间即时折起上一轮延迟展开的 TurnProcess，并将 detailed 模式下平铺的上一轮转为历史分组

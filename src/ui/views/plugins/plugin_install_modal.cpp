@@ -65,10 +65,10 @@ ConnectorMeta resolveConnectorMeta(const std::shared_ptr<AppController>& ctrl,
   }
   if (auto info = ctrl->pluginManager().getPluginInfo(target_id)) {
     if (meta.title.empty()) {
-      meta.title = utf::utf8ToWide(en ? info->manifest.name_en : info->manifest.name_zh);
+      meta.title = translateUtf8Pair(info->manifest.name_zh, info->manifest.name_en);
     }
     if (meta.desc.empty()) {
-      meta.desc = utf::utf8ToWide(en ? info->manifest.desc_en : info->manifest.desc_zh);
+      meta.desc = translateUtf8Pair(info->manifest.desc_zh, info->manifest.desc_en);
     }
     if (meta.pkg_name.empty()) {
       meta.pkg_name = utf::utf8ToWide(info->manifest.package_name);

@@ -129,7 +129,8 @@ void renderTimelineProgressBar(const TimelineNodeMeasure& measure,
 // 1) 聊天区 Composer 上方 36px 单行时间线胶囊条
 void renderTimelineTaskDock(IUiHostBridge& bridge,
                             const std::shared_ptr<plugin::TimelineService>& svc,
-                            const DshPalette& pal);
+                            const DshPalette& pal,
+                            float composer_card_w);
 
 // 2) 聊天区 timeline_tasks 富更新回执卡（支持复用调用方已解析的 tool_meta）
 struct TimelineTaskReceiptSummary {

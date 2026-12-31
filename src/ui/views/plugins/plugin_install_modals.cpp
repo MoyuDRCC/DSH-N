@@ -42,8 +42,8 @@ void renderPackagePreviewCard(const std::shared_ptr<AppController>& ctrl,
                               const plugin::PackagePreviewInfo& info) {
   const auto& m = info.manifest;
   const bool en = ctrl->isEnglish();
-  const std::wstring pname = utf::utf8ToWide(en ? m.name_en : m.name_zh);
-  const std::wstring pdesc = utf::utf8ToWide(en ? m.desc_en : m.desc_zh);
+  const std::wstring pname = translateUtf8Pair(m.name_zh, m.name_en);
+  const std::wstring pdesc = translateUtf8Pair(m.desc_zh, m.desc_en);
   const std::wstring plat_w = utf::utf8ToWide(plugin::currentPlatformKey());
 
   el::ui::Column(
@@ -469,7 +469,7 @@ void renderPluginUninstallModal(const std::shared_ptr<AppController>& ctrl,
     if (open) {
       std::wstring display_name = utf::utf8ToWide(pid);
       if (auto info = ctrl->pluginManager().getPluginInfo(pid)) {
-        display_name = utf::utf8ToWide(ctrl->isEnglish() ? info->manifest.name_en : info->manifest.name_zh);
+        display_name = translateUtf8Pair(info->manifest.name_zh, info->manifest.name_en);
       }
       if (cached_name.peek() != display_name) cached_name.mutate() = std::move(display_name);
     }
