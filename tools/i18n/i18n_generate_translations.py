@@ -1,11 +1,11 @@
-"""从 data/i18n 的 933 条译文源生成 src/ui/theme/i18n_dshn_translations.inc。
+"""从 data/i18n 的 1302 条译文源生成 src/ui/theme/i18n_dshn_translations.inc。
 
 用法（任意工作目录均可）：
     python tools/i18n/i18n_generate_translations.py
 
 输入：
-    data/i18n/ui_i18n_r2_remaining.txt  每行 count\tzh\ten\tlocation，行序即源文对索引 0..932
-    data/i18n/translations/<lang>.json  键 "0".."932" 对应上述行序的译文
+    data/i18n/ui_i18n_r2_remaining.txt  每行 count\tzh\ten\tlocation，行序即源文对索引 0..1301
+    data/i18n/translations/<lang>.json  键 "0".."1301" 对应上述行序的译文
 输出先按 ja/es/fr/de/ru/pt 分语种，再按源文对行序排列。源文与译文里残留的换行转义
 （一个或两个反斜杠后跟 n）还原为真换行，再写成 C++ 字符串字面量。
 """

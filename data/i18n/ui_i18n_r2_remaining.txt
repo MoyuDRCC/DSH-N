@@ -931,3 +931,372 @@
 1	终端任务	Terminal job	ui/model/session_activity_hub
 1	子智能体任务	Subagent job	ui/model/session_activity_hub
 1	退出码 {code}	Exit code {code}	ui/views/chat/session_panel_row
+1	来自：{path}	From: {path}	ui/model/session_activity_hub
+1	已取消	cancelled	ui/model/session_activity_hub
+1	退出码 {code}	exit {code}	ui/model/session_activity_hub
+1	{kind} 任务	{kind} job	ui/model/session_activity_hub
+1	实时输出流中断：{error}	live output stream interrupted: {error}	ui/views/chat/session_panel_row
+1	未分配	Unowned	ui/model/session_activity_hub
+1	被依赖阻塞	Blocked by dependencies	ui/model/session_activity_hub
+1	任务记录无效：{message}	Invalid persisted task record: {message}	ui/model/session_activity_hub
+1	{seconds}秒	{seconds}s	ui/model/activity_rules
+1	{minutes}分{seconds}秒	{minutes}m {seconds}s	ui/model/activity_rules
+1	{hours}小时{minutes}分	{hours}h {minutes}m	ui/model/activity_rules
+1	{days}天{hours}小时	{days}d {hours}h	ui/model/activity_rules
+1	刚刚	now	ui/model/activity_rules
+1	{n}分钟前	{n}m ago	ui/model/activity_rules
+1	{n}小时前	{n}h ago	ui/model/activity_rules
+1	{n}天前	{n}d ago	ui/model/activity_rules
+1	{n}个月前	{n}mo ago	ui/model/activity_rules
+1	{n}年前	{n}y ago	ui/model/activity_rules
+1	{value} tok	{value} tok	ui/model/activity_rules
+1	启用插件	Enable	ui/views/plugins/plugins_detail_view
+1	停用插件	Disable	ui/views/plugins/plugins_detail_view
+1	从安装包更新…	Update from package…	ui/views/plugins/plugins_detail_view
+1	回滚到 {version}	Roll back to {version}	ui/views/plugins/plugins_detail_view
+1	返回插件列表	Back to plugins	ui/views/plugins/plugins_view
+1	钉钉账号	DingTalk account	upstream/dingtalk:section.title
+1	正在检查连接	Checking connection	upstream/dingtalk:status.checking
+1	未连接	Not connected	upstream/dingtalk:status.disconnected
+1	暂时无法确认登录状态	Cannot confirm sign-in right now	upstream/dingtalk:status.unavailable
+1	正在下载 dws 及其技能	Downloading dws and its skills	upstream/dingtalk:step.downloading
+1	等待在钉钉页面授权	Waiting for authorization on the DingTalk page	upstream/dingtalk:step.authorizing
+1	正在退出登录	Signing out	upstream/dingtalk:step.signing-out
+1	登录已加入组织的钉钉账号后，就可以在对话中使用日程、待办、文档、AI 表格、群聊和通讯录等功能。组织管理员需要先在钉钉开发者后台开启 CLI 访问；未开启时，可以在授权页向管理员申请。	Sign in with a DingTalk account that belongs to an organization to use calendar, to-dos, docs, AI tables, group chats, contacts, and more in conversations. An organization admin must first turn on CLI access in the DingTalk developer console; until then, you can request it on the authorization page.	upstream/dingtalk:detail.disconnected
+1	已保留现有登录，可以稍后重试。	The existing sign-in is kept. Try again later.	upstream/dingtalk:detail.unavailable
+1	没能下载 dws 或它的技能，请检查网络或代理后重试。	dws or its skills could not be downloaded. Check the network or proxy, then retry.	upstream/dingtalk:detail.missing
+1	可以在对话中直接请 Agent 使用钉钉。	Ask the agent to use DingTalk directly in a conversation.	upstream/dingtalk:detail.connected
+1	已登录为 {name}。可以在对话中直接请 Agent 使用钉钉。	Signed in as {name}. Ask the agent to use DingTalk directly in a conversation.	upstream/dingtalk:detail.connectedAs
+1	已登录为 {org} 的 {name}。可以在对话中直接请 Agent 使用钉钉。	Signed in as {name} at {org}. Ask the agent to use DingTalk directly in a conversation.	upstream/dingtalk:detail.connectedIn
+1	在打开的钉钉页面中扫码确认，完成后回到这里查看结果。页面没有打开时，点击“打开授权页面”。	Scan and confirm on the DingTalk page that opened, then come back here to see the result. If the page did not open, select Open authorization page.	upstream/dingtalk:detail.authorizing
+1	钉钉账号与这台电脑终端里的 dws 共用；关闭插件不会退出登录。	The DingTalk account is shared with dws in this computer's terminal. Turning the plugin off does not sign out.	upstream/dingtalk:hint
+1	登录未完成，请重试。如果组织还没有开启 CLI 访问，请联系组织管理员开启，或在授权页申请。	Sign-in did not finish. Try again. If your organization has not turned on CLI access, ask an organization admin to turn it on, or request it on the authorization page.	upstream/dingtalk:failed.signIn
+1	连接钉钉	Connect DingTalk	upstream/dingtalk:action.connect
+1	打开授权页面	Open authorization page	upstream/dingtalk:action.open
+1	登录其他组织	Sign in to another organization	upstream/dingtalk:action.addAccount
+1	待确认	Unconfirmed	upstream/dingtalk:badge.unavailable
+1	退出钉钉登录？	Sign out of DingTalk?	upstream/dingtalk:signOut.title
+1	将退出当前钉钉账号，这台电脑终端里的 dws 也会退出这个账号；本机登录的其他组织账号不受影响。	This signs out the current DingTalk account, including in dws in this computer's terminal. Accounts of other organizations signed in on this computer stay signed in.	upstream/dingtalk:signOut.body
+1	连接钉钉账号	Connect your DingTalk account	upstream/dingtalk:activation.title
+1	钉钉插件已开启。连接你的钉钉账号后，就可以在对话中使用它。	The DingTalk plugin is on. Connect your DingTalk account to use it in conversations.	upstream/dingtalk:activation.body
+1	钉钉已连接	DingTalk connected	upstream/dingtalk:notice.connected
+1	已退出钉钉登录	Signed out of DingTalk	upstream/dingtalk:notice.signed-out
+1	飞书账号	Feishu account	upstream/feishu:section.title
+1	正在下载飞书 CLI	Downloading the Feishu CLI	upstream/feishu:step.downloading
+1	第 1 步：关联飞书应用	Step 1: Link a Feishu app	upstream/feishu:step.configuring
+1	第 2 步：登录飞书账号	Step 2: Sign in to Feishu	upstream/feishu:step.authorizing
+1	先关联一个飞书应用（可以新建，也可以选择已有应用），再登录飞书账号。连接后，可以在对话中使用飞书文档、消息及其他你授权的功能。	Link a Feishu app first, either a new one or one you already have, then sign in to Feishu. After that, you can use Feishu docs, messages, and other features you authorize in conversations.	upstream/feishu:detail.no-app
+1	已关联飞书应用。登录飞书账号后，就可以在对话中使用飞书。	A Feishu app is linked. Sign in to Feishu to use it in conversations.	upstream/feishu:detail.signed-out
+1	已保留现有配置和登录，可以稍后重试。	The existing setup and sign-in are kept. Try again later.	upstream/feishu:detail.unavailable
+1	没能下载飞书 CLI，请检查网络或代理后重试。	The Feishu CLI could not be downloaded. Check the network or proxy, then retry.	upstream/feishu:detail.missing
+1	可以在对话中直接请 Agent 使用飞书。	Ask the agent to use Feishu directly in a conversation.	upstream/feishu:detail.connected
+1	已登录为 {name}。可以在对话中直接请 Agent 使用飞书。	Signed in as {name}. Ask the agent to use Feishu directly in a conversation.	upstream/feishu:detail.connectedAs
+1	在打开的飞书页面中新建或选择应用，完成后回到这里登录。页面没有打开时，点击“打开飞书页面”。	Create or choose an app on the Feishu page, then come back here to sign in. If the page did not open, select Open Feishu page.	upstream/feishu:detail.configuring
+1	在打开的飞书页面中确认授权，完成后回到这里查看结果。页面没有打开时，点击“打开飞书页面”。	Confirm the authorization on the Feishu page, then come back here to see the result. If the page did not open, select Open Feishu page.	upstream/feishu:detail.authorizing
+1	飞书账号与这台电脑终端里的飞书 CLI 共用。	The Feishu account is shared with the Feishu CLI in this computer's terminal.	upstream/feishu:hint
+1	飞书应用：{id}	Feishu app: {id}	upstream/feishu:app.linked
+1	飞书应用关联未完成。若飞书页面已显示成功，请检查 DSH 对本机配置与系统凭据的访问权限，再次关联时请选择已有应用	Feishu app linking did not finish. If the Feishu page reported success, check DSH access to local configuration and system credentials, then choose the existing app when linking again.	upstream/feishu:failed.linkApp
+1	连接飞书	Connect Feishu	upstream/feishu:action.connect
+1	关联飞书应用	Link Feishu app	upstream/feishu:action.linkApp
+1	登录飞书账号	Sign in to Feishu	upstream/feishu:action.signIn
+1	打开飞书页面	Open Feishu page	upstream/feishu:action.open
+1	更换应用	Change app	upstream/feishu:action.replaceApp
+1	退出飞书登录？	Sign out of Feishu?	upstream/feishu:signOut.title
+1	将退出飞书 CLI 的默认账号，这台电脑终端里的 lark-cli 也会一起退出。已关联的飞书应用会保留。	This signs out the Feishu CLI's default account, including lark-cli in this computer's terminal. The linked Feishu app is kept.	upstream/feishu:signOut.body
+1	更换飞书应用？	Change the Feishu app?	upstream/feishu:replaceApp.title
+1	将打开飞书页面，新建或选择一个应用。这台电脑上飞书 CLI 的配置会替换为这个应用，终端里的 lark-cli 也一样；更换后需要重新登录飞书账号。	A Feishu page opens where you create or choose an app. The Feishu CLI on this computer, including lark-cli in its terminal, is then configured with that app only, and you sign in to Feishu again.	upstream/feishu:replaceApp.body
+1	连接飞书账号	Connect your Feishu account	upstream/feishu:activation.title
+1	飞书插件已开启。连接你的飞书账号后，就可以在对话中使用它。	The Feishu plugin is on. Connect your Feishu account to use it in conversations.	upstream/feishu:activation.body
+1	飞书应用已关联，下一步登录飞书账号	Feishu app linked. Next, sign in to Feishu.	upstream/feishu:notice.app-linked
+1	飞书已连接	Feishu connected	upstream/feishu:notice.connected
+1	已退出飞书登录	Signed out of Feishu	upstream/feishu:notice.signed-out
+1	Linear 账号	Linear account	upstream/linear:title
+1	连接 Linear	Connect Linear	upstream/linear:connect
+1	连接 Linear 账号	Connect your Linear account	upstream/linear:activation.title
+1	Linear 插件已开启。连接你的 Linear 账号后，就可以在对话中使用它。	The Linear plugin is on. Connect your Linear account to use it in conversations.	upstream/linear:activation.body
+1	连接 Linear 账号后，可以在对话中查找、创建和更新议题、项目与评论。	Connect your Linear account to find, create, and update issues, projects, and comments right from a conversation.	upstream/linear:detail.disconnected
+1	已打开 Linear 授权页面。在 Linear 中确认后，回到这里查看结果。	The Linear authorization page is open. Confirm in Linear, then come back here to see the result.	upstream/linear:detail.waitingBrowser
+1	正在与 Linear 完成授权。	Finishing authorization with Linear.	upstream/linear:detail.authorizing
+1	正在连接 Linear。	Connecting to Linear.	upstream/linear:detail.connecting
+1	可以在对话中直接请 Agent 使用 Linear。	Ask the agent to use Linear directly in a conversation.	upstream/linear:detail.connected
+1	Linear 不再接受当前授权，请重新连接。	Linear no longer accepts the current authorization. Connect again.	upstream/linear:detail.rejected
+1	当前授权缺少所需权限。重新连接时，请在 Linear 中确认权限。	The current authorization lacks required permissions. Confirm them in Linear when you connect again.	upstream/linear:detail.scope
+1	退出 Linear 登录？	Sign out of Linear?	upstream/linear:signOut.title
+1	将删除 DSH 保存的 Linear 授权，之后对话中无法使用 Linear。如需在 Linear 一侧撤销连接，请到 Linear 的设置中处理。	This deletes the Linear authorization DSH saved, so conversations can no longer use Linear. To revoke the connection on Linear's side, use Linear's settings.	upstream/linear:signOut.body
+1	Linear 已连接	Linear connected	upstream/linear:notice.connected
+1	已退出 Linear 登录	Signed out of Linear	upstream/linear:notice.signedOut
+1	等待你在浏览器中确认	Waiting for you to confirm in the browser	upstream/mcp-account:status.waiting-browser
+1	需要重新连接	Reconnection needed	upstream/mcp-account:status.reconnect
+1	暂时无法连接	Cannot connect right now	upstream/mcp-account:status.unavailable
+1	授权已过期，请重新连接。	The authorization has expired. Connect again.	upstream/mcp-account:detail.reconnect.expired
+1	授权与当前设置不再匹配，请重新连接。	The authorization no longer matches the current settings. Connect again.	upstream/mcp-account:detail.reconnect.binding
+1	已保留现有授权，可以稍后重试。	The existing authorization is kept. Try again later.	upstream/mcp-account:detail.unavailable
+1	授权需要在运行 DSH 的这台电脑上的浏览器中完成。	Authorization must be completed in a browser on the computer running DSH.	upstream/mcp-account:hostBrowser
+1	授权未完成，请重试	Authorization was not completed. Try again.	upstream/mcp-account:failed
+1	重新连接	Connect again	upstream/mcp-account:action.reconnect
+1	重新授权	Authorize again	upstream/mcp-account:action.reauthorize
+1	Notion 账号	Notion account	upstream/notion:title
+1	连接 Notion	Connect Notion	upstream/notion:connect
+1	连接 Notion 账号	Connect your Notion account	upstream/notion:activation.title
+1	Notion 插件已开启。连接你的 Notion 账号后，就可以在对话中使用它。	The Notion plugin is on. Connect your Notion account to use it in conversations.	upstream/notion:activation.body
+1	连接 Notion 账号后，可以在对话中搜索、读取和编辑你授权的页面与数据库。	Connect your Notion account to search, read, and edit the pages and databases you authorize, right from a conversation.	upstream/notion:detail.disconnected
+1	已打开 Notion 授权页面。在 Notion 中确认后，回到这里查看结果。	The Notion authorization page is open. Confirm in Notion, then come back here to see the result.	upstream/notion:detail.waitingBrowser
+1	正在与 Notion 完成授权。	Finishing authorization with Notion.	upstream/notion:detail.authorizing
+1	正在连接 Notion。	Connecting to Notion.	upstream/notion:detail.connecting
+1	可以在对话中直接请 Agent 使用 Notion。	Ask the agent to use Notion directly in a conversation.	upstream/notion:detail.connected
+1	Notion 不再接受当前授权，请重新连接。	Notion no longer accepts the current authorization. Connect again.	upstream/notion:detail.rejected
+1	当前授权缺少所需权限。重新连接时，请在 Notion 中确认权限。	The current authorization lacks required permissions. Confirm them in Notion when you connect again.	upstream/notion:detail.scope
+1	退出 Notion 登录？	Sign out of Notion?	upstream/notion:signOut.title
+1	将删除 DSH 保存的 Notion 授权，之后对话中无法使用 Notion。如需在 Notion 一侧撤销连接，请到 Notion 的设置中处理。	This deletes the Notion authorization DSH saved, so conversations can no longer use Notion. To revoke the connection on Notion's side, use Notion's settings.	upstream/notion:signOut.body
+1	Notion 已连接	Notion connected	upstream/notion:notice.connected
+1	已退出 Notion 登录	Signed out of Notion	upstream/notion:notice.signedOut
+1	连接	Connect	upstream/server-copy:connect
+1	连接 {name}	Connect {name}	upstream/server-copy:activation.title
+1	连接账号后，就可以在对话中使用 {name} 的工具。	Connect an account to use the tools of {name} in conversations.	upstream/server-copy:activation.body
+1	连接账号后，可以在对话中使用 {name} 的工具。	Connect an account to use the tools of {name} in conversations.	upstream/server-copy:detail.disconnected
+1	已打开 {name} 的授权页面。确认授权后，回到这里查看结果。	The authorization page of {name} is open. Confirm there, then come back here to see the result.	upstream/server-copy:detail.waitingBrowser
+1	正在与 {name} 完成授权。	Finishing authorization with {name}.	upstream/server-copy:detail.authorizing
+1	正在连接 {name}。	Connecting to {name}.	upstream/server-copy:detail.connecting
+1	可以在对话中请 Agent 使用 {name} 的工具。	Ask the agent to use the tools of {name} in a conversation.	upstream/server-copy:detail.connected
+1	{name} 不再接受当前授权，请重新连接。	{name} no longer accepts the current authorization. Connect again.	upstream/server-copy:detail.rejected
+1	当前授权缺少 {name} 要求的权限。重新连接时，请确认所需权限。	The current authorization lacks permissions {name} requires. Confirm them when you connect again.	upstream/server-copy:detail.scope
+1	退出 {name} 登录？	Sign out of {name}?	upstream/server-copy:signOut.title
+1	将删除 DSH 保存的 {name} 授权，之后对话中无法使用它的工具。	This deletes the authorization of {name} that DSH saved, so conversations can no longer use its tools.	upstream/server-copy:signOut.body
+1	{name} 已连接	{name} connected	upstream/server-copy:notice.connected
+1	已退出 {name} 登录	Signed out of {name}	upstream/server-copy:notice.signedOut
+1	腾讯文档账号	Tencent Docs account	upstream/tencent-docs:title
+1	连接腾讯文档	Connect Tencent Docs	upstream/tencent-docs:connect
+1	连接腾讯文档账号	Connect your Tencent Docs account	upstream/tencent-docs:activation.title
+1	腾讯文档插件已开启。连接你的腾讯文档账号后，就可以在对话中使用它。	The Tencent Docs plugin is on. Connect your Tencent Docs account to use it in conversations.	upstream/tencent-docs:activation.body
+1	连接腾讯文档账号后，可以在对话中读取和编辑你有权限的腾讯文档。	Connect your Tencent Docs account to read and edit the Tencent Docs you can access, right from a conversation.	upstream/tencent-docs:detail.disconnected
+1	已打开腾讯文档授权页面。在腾讯文档中确认后，回到这里查看结果。	The Tencent Docs authorization page is open. Confirm in Tencent Docs, then come back here to see the result.	upstream/tencent-docs:detail.waitingBrowser
+1	正在与腾讯文档完成授权。	Finishing authorization with Tencent Docs.	upstream/tencent-docs:detail.authorizing
+1	正在连接腾讯文档。	Connecting to Tencent Docs.	upstream/tencent-docs:detail.connecting
+1	可以在对话中直接请 Agent 使用腾讯文档。	Ask the agent to use Tencent Docs directly in a conversation.	upstream/tencent-docs:detail.connected
+1	腾讯文档不再接受当前授权，请重新连接。	Tencent Docs no longer accepts the current authorization. Connect again.	upstream/tencent-docs:detail.rejected
+1	当前授权缺少所需权限。重新连接时，请在腾讯文档中确认权限。	The current authorization lacks required permissions. Confirm them in Tencent Docs when you connect again.	upstream/tencent-docs:detail.scope
+1	退出腾讯文档登录？	Sign out of Tencent Docs?	upstream/tencent-docs:signOut.title
+1	将删除 DSH 保存的腾讯文档授权，之后对话中无法使用腾讯文档。	This deletes the Tencent Docs authorization DSH saved, so conversations can no longer use Tencent Docs.	upstream/tencent-docs:signOut.body
+1	腾讯文档已连接	Tencent Docs connected	upstream/tencent-docs:notice.connected
+1	已退出腾讯文档登录	Signed out of Tencent Docs	upstream/tencent-docs:notice.signedOut
+1	腾讯会议账号	Tencent Meeting account	upstream/tencent-meeting:section.title
+1	正在下载腾讯会议技能	Downloading the Tencent Meeting skill	upstream/tencent-meeting:step.downloading
+1	等待在腾讯会议页面授权	Waiting for authorization on the Tencent Meeting page	upstream/tencent-meeting:step.authorizing
+1	登录腾讯会议账号后，就可以在对话中使用会议、录制、纪要和会议报告等功能。	Sign in to Tencent Meeting to use meetings, recordings, minutes, meeting reports, and other features in conversations.	upstream/tencent-meeting:detail.disconnected
+1	没能下载腾讯会议技能，请确认这台电脑能访问 GitHub，然后重试。	The Tencent Meeting skill could not be downloaded. Check that this computer can reach GitHub, then retry.	upstream/tencent-meeting:detail.missing
+1	可以在对话中直接请 Agent 使用腾讯会议。	Ask the agent to use Tencent Meeting directly in a conversation.	upstream/tencent-meeting:detail.connected
+1	已登录为 {name}。可以在对话中直接请 Agent 使用腾讯会议。	Signed in as {name}. Ask the agent to use Tencent Meeting directly in a conversation.	upstream/tencent-meeting:detail.connectedAs
+1	在打开的腾讯会议页面中确认授权，完成后回到这里查看结果。页面没有打开时，点击“打开腾讯会议页面”。	Confirm the authorization on the Tencent Meeting page that opened, then come back here to see the result. If the page did not open, select Open Tencent Meeting page.	upstream/tencent-meeting:detail.authorizing
+1	腾讯会议账号与这台电脑终端里的 tmeet 共用；关闭插件不会退出登录。	The Tencent Meeting account is shared with tmeet in this computer's terminal. Turning the plugin off does not sign it out.	upstream/tencent-meeting:hint
+1	连接腾讯会议	Connect Tencent Meeting	upstream/tencent-meeting:action.connect
+1	打开腾讯会议页面	Open Tencent Meeting page	upstream/tencent-meeting:action.open
+1	退出腾讯会议登录？	Sign out of Tencent Meeting?	upstream/tencent-meeting:signOut.title
+1	将退出 tmeet 的登录，这台电脑终端里的 tmeet 也会一起退出。	This signs out tmeet, including tmeet in this computer's terminal.	upstream/tencent-meeting:signOut.body
+1	连接腾讯会议账号	Connect your Tencent Meeting account	upstream/tencent-meeting:activation.title
+1	腾讯会议插件已开启。连接你的腾讯会议账号后，就可以在对话中使用它。	The Tencent Meeting plugin is on. Connect your Tencent Meeting account to use it in conversations.	upstream/tencent-meeting:activation.body
+1	腾讯会议已连接	Tencent Meeting connected	upstream/tencent-meeting:notice.connected
+1	已退出腾讯会议登录	Signed out of Tencent Meeting	upstream/tencent-meeting:notice.signed-out
+1	Kimi Code	Kimi Code	upstream/ui-connectors:import.source.kimi-code
+1	ZCode	ZCode	upstream/ui-connectors:import.source.zcode
+1	Antigravity	Antigravity	upstream/ui-connectors:import.source.antigravity
+1	这里的 MCP 服务器都已导入	Every MCP server here is already imported.	upstream/ui-connectors:import.file.held
+1	在环境 {detail} 中运行，而不是直接在这台电脑上运行	It runs in the environment {detail}, not directly on this computer.	upstream/ui-connectors:import.blocked.environment
+1	名称冲突	Name taken	upstream/ui-connectors:import.tag.nameTaken
+1	已选 {count} 个	{count} selected	upstream/ui-connectors:import.picked
+1	官方插件	Official plugin	upstream/ui-plugin-recommendations:official
+1	启用失败	Could not enable	upstream/ui-plugin-recommendations:enableFailedToast
+1	安装失败	Could not install	upstream/ui-plugin-recommendations:installFailedToast
+1	操作失败，请稍后重试	Action failed. Try again later.	upstream/ui-plugin-recommendations:dismissFailedToast
+1	企业微信授权	WeCom authorization	upstream/wecom:section.title
+1	正在检查授权	Checking authorization	upstream/wecom:status.checking
+1	未授权	Not authorized	upstream/wecom:status.disconnected
+1	暂时无法读取授权状态	Cannot read authorization right now	upstream/wecom:status.unavailable
+1	已授权	Authorized	upstream/wecom:status.connected
+1	正在下载企业微信技能	Downloading the WeCom skills	upstream/wecom:step.downloading
+1	等待扫码授权	Waiting for the QR code scan	upstream/wecom:step.authorizing
+1	正在确认授权	Confirming authorization	upstream/wecom:step.connecting
+1	用企业微信扫码绑定一个智能机器人。授权后，可以在对话中通过这个机器人使用企业微信的文档、日程、会议、待办和消息等功能。	Scan a QR code with WeCom to bind a smart bot. After that, you can use WeCom docs, calendar, meetings, to-dos, messages, and other features through this bot in conversations.	upstream/wecom:detail.disconnected
+1	没能读取 wecom-cli 的授权状态，可以稍后重试。	The wecom-cli authorization could not be read. Try again later.	upstream/wecom:detail.unavailable
+1	没能下载企业微信技能，请确认这台电脑能访问 GitHub，然后重试。	The WeCom skills could not be downloaded. Check that this computer can reach GitHub, then retry.	upstream/wecom:detail.missing
+1	可以在对话中直接请 Agent 使用企业微信。	Ask the agent to use WeCom directly in a conversation.	upstream/wecom:detail.connected
+1	在打开的页面中用企业微信扫码并确认，完成后回到这里查看结果。页面没有打开时，点击“打开扫码页面”。	Scan the QR code with WeCom on the page that opened and confirm, then come back here to see the result. If the page did not open, select Open QR code page.	upstream/wecom:detail.authorizing
+1	授权与这台电脑终端里的 wecom-cli 共用；关闭插件不会解除授权。	The authorization is shared with wecom-cli in this computer's terminal. Turning the plugin off does not revoke it.	upstream/wecom:hint
+1	连接企业微信	Connect WeCom	upstream/wecom:action.connect
+1	更换机器人	Change bot	upstream/wecom:action.rebind
+1	更换机器人？	Change the bot?	upstream/wecom:rebind.title
+1	将重新扫码绑定一个智能机器人，替换这台电脑上 wecom-cli 当前绑定的机器人，终端里的 wecom-cli 也一起更换。	You will scan a QR code to bind another smart bot. It replaces the bot that wecom-cli on this computer is bound to, including the wecom-cli in your terminal.	upstream/wecom:rebind.body
+1	已绑定机器人：{id}	Bound bot: {id}	upstream/wecom:bot.bound
+1	打开扫码页面	Open QR code page	upstream/wecom:action.open
+1	授权中	Authorizing	upstream/wecom:badge.connecting
+1	企业微信插件已开启。扫码授权后，就可以在对话中使用它。	The WeCom plugin is on. Scan a QR code to authorize it, then use it in conversations.	upstream/wecom:activation.body
+1	企业微信已授权	WeCom authorized	upstream/wecom:notice.connected
+1	未找到该连接器或服务器。	Connector or server not found.	src/ui/views/plugins/connectors_tab_view.cpp:429
+1	本地 CLI 连接器	Local CLI connector	src/ui/views/plugins/connectors_tab_view.cpp:452
+1	远程 MCP（OAuth）	Remote MCP (OAuth)	src/ui/views/plugins/connectors_tab_view.cpp:453
+1	无法识别的自定义条目，请在配置文件中修改。	Unrecognized custom entry; edit it in the config file.	src/ui/views/plugins/connectors_tab_view.cpp:462
+1	当前系统不支持	Unsupported on this OS	src/ui/views/plugins/connectors_tab_view.cpp:481
+1	无法识别	Unrecognized	src/ui/views/plugins/connectors_tab_view.cpp:483
+1	配置与账号	Settings & account	src/ui/views/plugins/connectors_tab_view.cpp:524
+1	编辑配置	Edit settings	src/ui/views/plugins/connectors_tab_view.cpp:544
+1	信息	Information	src/ui/views/plugins/connectors_tab_view.cpp:552
+1	连接方式	Transport	src/ui/views/plugins/connectors_tab_view.cpp:557
+1	命令 / 地址	Command / URL	src/ui/views/plugins/connectors_tab_view.cpp:558
+1	切换 {name} 失败：{message}	Could not update {name}: {message}	src/ui/state/connectors_controller.cpp:515
+1	已卸载 {name}	Uninstalled {name}	src/ui/state/connectors_controller.cpp:540
+1	卸载 {name} 失败：{message}	Failed to uninstall {name}: {message}	src/ui/state/connectors_controller.cpp:543
+1	以下包声明了安装脚本，默认未运行。允许后脚本将以你的权限在本机运行，仅对信任的包允许。	These packages have install scripts that did not run. Once allowed, they run with your permissions. Allow only packages you trust.	src/ui/views/chat/plugin_recommendation_card.cpp:116
+1	 · 整页	 · Full page	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	 · 独立会话	 · Fresh session	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	 · 移动端	 · Mobile	src/ui/views/shell/dock_view.cpp
+1	 · 继承前缀缓存	 · Forked prefix	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	 已在列表中。	 is already in the list.	src/ui/views/plugins/forge_host_config_view.cpp
+1	 已由 GitHub 组件使用，不能重复配置为 GitLab 主机。	 is already used by the GitHub component.	src/ui/views/plugins/forge_host_config_view.cpp
+1	 已由 GitLab 组件使用，不能重复配置为 GitHub 主机。	 is already used by the GitLab component.	src/ui/views/plugins/forge_host_config_view.cpp
+1	 附加要求	 additional instructions	src/ui/views/plugins/timeline_config_card.cpp
+1	 项	 plugins	src/ui/views/plugins/market_sources_modal.cpp
+1	DeepSeek 云端识别（推荐）	DeepSeek cloud recognition (recommended)	src/ui/views/plugins/voice_config_card.cpp
+1	Git 隔离工作树	Git Worktrees	src/ui/plugin_ui/ui_plugin_host.cpp
+1	JSON 树	Tree	src/ui/plugin_ui/ui_plugin_host.cpp
+1	… 节点过多，请切换「原始文本」查看完整内容	… Too many nodes, switch to Raw for full JSON	src/ui/plugin_ui/ui_plugin_host.cpp
+1	✓ 已就绪	✓ Ready	src/ui/plugin_ui/ui_plugin_host.cpp
+1	中文（普通话）	Chinese (Mandarin)	src/ui/views/plugins/voice_config_card.cpp
+1	仅当前 Surface	Active Surface	src/ui/plugin_ui/ui_plugin_host.cpp
+1	会话数据诊断 (加载中…)	Session log (Loading…)	src/ui/plugin_ui/ui_plugin_host.cpp
+1	保存文件	Save File	src/ui/plugin_ui/ui_plugin_host_external.cpp
+1	全部事件	All Events	src/ui/plugin_ui/ui_plugin_host.cpp
+1	全部类型	All types	src/ui/plugin_ui/ui_plugin_host.cpp
+1	内置浏览器截屏	Browser Screenshot	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	切换	Switch	src/ui/plugin_ui/ui_plugin_host.cpp
+1	创建工作树	Create Worktree	src/ui/plugin_ui/ui_plugin_slots_worktree.cpp
+1	删除会话	Delete session	src/ui/views/shell/sidebar_session_row.cpp
+1	后台打开（懒加载）	Open in background	src/ui/views/shell/sidebar_session_row.cpp
+1	后台预加载	Preload in background	src/ui/views/shell/sidebar_session_row.cpp
+1	基线分支	Base branch	src/ui/plugin_ui/ui_plugin_slots_worktree.cpp
+1	子智能体 [	Subagent [	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	层级 	Level 	src/ui/views/plugins/timeline_config_card.cpp
+1	工作树与 PR	Worktrees & PR	src/ui/plugin_ui/ui_plugin_host.cpp:activeDockTabs,src/ui/plugin_ui/ui_plugin_slots.cpp
+1	已进入隔离工作树，点击返回主仓库	Isolated worktree active · click to return to main repo	src/ui/plugin_ui/ui_plugin_slots_worktree.cpp
+1	当前仓库暂无可选分支（将基于 HEAD 创建）	No branches found (defaults to HEAD)	src/ui/plugin_ui/ui_plugin_slots_worktree.cpp
+1	当前分支: 	Current branch: 	src/ui/plugin_ui/ui_plugin_host.cpp
+1	插件界面网关不可用	Plugin UI gateway unavailable	src/ui/plugin_ui/ui_plugin_host_surface.cpp
+1	插件进程已异常退出	Plugin process exited unexpectedly	src/ui/plugin_ui/ui_plugin_host_external.cpp
+1	搜索事件类型、摘要或 JSON 字段…	Search event type, summary, or JSON…	src/ui/plugin_ui/ui_plugin_host.cpp
+1	新建工作树分支名 (如 feat-plugin)	Branch slug (e.g. feat-plugin)	src/ui/plugin_ui/ui_plugin_host.cpp
+1	新建隔离工作树	Create Isolated Worktree	src/ui/plugin_ui/ui_plugin_slots_worktree.cpp
+1	无匹配选项	No matching items	src/ui/plugin_ui/plugin_modal_host.cpp
+1	最近使用的工作树	Recent Worktrees	src/ui/plugin_ui/ui_plugin_host.cpp
+1	未配置	Unset	src/ui/plugin_ui/ui_plugin_host.cpp
+1	查看原始会话事件与投影	Inspect raw session events	src/ui/plugin_ui/ui_plugin_host.cpp:activeDockTabs
+1	正在读取分支列表…	Loading branches…	src/ui/plugin_ui/ui_plugin_slots_worktree.cpp
+1	留空自动命名，如 feat/login	Leave blank to auto-name, e.g. feat/login	src/ui/plugin_ui/ui_plugin_slots_worktree.cpp
+1	移除 	Remove 	src/ui/views/plugins/forge_host_config_view.cpp
+1	管理代码评审与隔离工作树	Manage reviews and worktrees	src/ui/plugin_ui/ui_plugin_host.cpp:activeDockTabs
+1	编辑工作区…	Edit workspace…	src/ui/views/shell/sidebar_session_row.cpp
+1	翻译中…	Translating…	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	翻译失败：	Translation failed: 	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	自定义分支名（可选）	Custom branch name (optional)	src/ui/plugin_ui/ui_plugin_slots_worktree.cpp
+1	自定义本地端点（OpenAI 兼容）	Custom local endpoint (OpenAI-compatible)	src/ui/views/plugins/voice_config_card.cpp
+1	视口仿真：	Viewport: 	src/ui/views/shell/dock_view.cpp
+1	该名称已存在，请更换其他名称	Name already exists	src/ui/plugin_ui/plugin_modal_host.cpp
+1	请输入	Please enter 	src/ui/plugin_ui/plugin_modal_host.cpp
+1	输入内容超出最大长度限制	Input exceeds maximum length	src/ui/plugin_ui/plugin_modal_host.cpp
+1	进入	Enter	src/ui/plugin_ui/ui_plugin_host.cpp
+1	远程	remote	src/ui/plugin_ui/ui_plugin_slots_worktree.cpp
+1	退出工作树并回到主检出	Exit Worktree	src/ui/plugin_ui/ui_plugin_host.cpp
+1	选择	Select	src/ui/plugin_ui/plugin_modal_host.cpp
+1	选择基线分支并在独立 Git 工作树中开启新会话	Choose base branch & create an isolated Git worktree	src/ui/plugin_ui/ui_plugin_slots_worktree.cpp
+1	重启插件	Restart plugin	src/ui/plugin_ui/ui_plugin_host_external.cpp
+1	隔离分支工作树与变更管理	Isolated branch worktrees	src/ui/plugin_ui/ui_plugin_host.cpp:activeDockTabs
+1	页面加载失败 (	Navigation failed (	src/ui/plugin_ui/ui_browser_bridge_lifecycle.cpp
+1	（当前）	 (current)	src/ui/plugin_ui/ui_plugin_slots_worktree.cpp
+1	DeepSeek 余额不足，请充值或切换端点	Insufficient DeepSeek balance	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	请求过于频繁，请稍后重试	Too many requests, try again later	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	语音识别服务暂不可用	Speech recognition temporarily unavailable	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	网络异常，请稍后重试	Network error, try again	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	录音过短或格式不受支持	Recording too short or unsupported	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	录音时长过短，请重试	Recording too short, try again	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	未检测到可用麦克风输入设备	No microphone input device available	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	请先配置语音转写端点	Configure ASR endpoint first	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	网络异常，再次点击朗读按钮可继续	Network error. Click Read aloud again to continue	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	语音识别失败，请重试	Speech recognition failed	src/ui/plugin_ui/ui_plugin_slots.cpp
+1	检索文件	Find files	src/ui/model/tool_card_projector.cpp:577
+1	创建共享任务	Create shared task	src/ui/model/tool_card_projector.cpp:644
+1	查看共享任务板	List shared tasks	src/ui/model/tool_card_projector.cpp:647
+1	读取共享任务	Read shared task	src/ui/model/tool_card_projector.cpp:650
+1	认领共享任务	Claim shared task	src/ui/model/tool_card_projector.cpp:654
+1	完成共享任务	Complete shared task	src/ui/model/tool_card_projector.cpp:655
+1	分配共享任务	Reassign shared task	src/ui/model/tool_card_projector.cpp:656
+1	释放共享任务	Release shared task	src/ui/model/tool_card_projector.cpp:657
+1	重开共享任务	Reopen shared task	src/ui/model/tool_card_projector.cpp:658
+1	删除共享任务	Delete shared task	src/ui/model/tool_card_projector.cpp:659
+1	更新共享任务	Update shared task	src/ui/model/tool_card_projector.cpp:660
+1	任务进度更新	Task update	src/ui/model/tool_card_projector.cpp:694
+1	回复讨论	Reply discussion	src/ui/model/tool_card_projector.cpp:704
+1	查看时间线	Read timeline	src/ui/model/tool_card_projector.cpp:705
+1	{count} 个文件	{count} files	src/ui/model/tool_card_projector.cpp:785
+1	工具 · {name}	Tool · {name}	src/ui/model/tool_card_projector.cpp:801
+1	目标推进	Goal check	src/ui/model/session_projector.cpp:95
+1	子代理汇报	Subagent update	src/ui/model/session_projector.cpp:104
+1	GitHub 事件	GitHub event	src/ui/model/session_projector.cpp:107
+1	外部请求	External request	src/ui/model/session_projector.cpp:110
+1	自动续跑	Auto resume	src/ui/model/session_projector.cpp:111
+1	外部 IM 消息	IM message	src/ui/model/session_projector.cpp:112
+1	自动唤醒轮次	Triggered turn	src/ui/model/session_projector.cpp:114
+1	上下文压缩未完成	Context compaction failed	src/ui/model/session_projector_feed.cpp:453
+1	执行失败：{message}	Failed: {message}	src/ui/model/session_projector_feed.cpp:508
+1	追加引导	Follow-up	src/ui/model/session_projector_messages.cpp:468
+1	达到单次输出长度上限	Output limit reached	src/ui/model/session_projector_messages.cpp:832
+1	回答已触达模型单次最大输出 Token 上限，可输入「继续」衔接生成。	Generation paused at max_tokens; send "continue" to resume.	src/ui/model/session_projector_messages.cpp:833
+1	压缩未完成	Compaction incomplete	src/ui/model/session_projector_output.cpp:98
+1	发起工具调用	Tool invocation response	src/ui/model/trajectory_projector.cpp:478
+1	任务进度更新	Task progress	src/ui/views/chat/tool_card_blocks.cpp:385
+1	回复批注	Reply annotation	src/ui/views/chat/tool_card_blocks.cpp:390
+1	更新待办	Update todos	src/ui/views/chat/tool_card_blocks.cpp:391
+1	收起代码	Collapse	src/ui/views/chat/tool_card_blocks.cpp:600
+1	展开已折叠的 {count} 行	Show {count} hidden lines	src/ui/views/chat/tool_card_blocks.cpp:601
+1	\n… 已折叠 {count} 行 …\n	\n… {count} lines hidden …\n	src/ui/views/chat/tool_card_blocks.cpp:619
+1	原文件	Before	src/ui/views/chat/chat_cards_view.cpp:73
+1	（其中推理 {tokens} tok）	 ({tokens} tok reasoning)	src/ui/views/chat/chat_cards_view.cpp:319
+1	释放按住的输入	Release held inputs	src/ui/views/chat/cua_action_row.cpp:561
+1	失败：{message}	Failed: {message}	src/ui/views/chat/cua_action_row.cpp:710
+1	打开网页	Open page	src/ui/views/chat/browser_action_row.cpp:78
+1	切换视口	Set viewport	src/ui/views/chat/browser_action_row.cpp:82
+1	读取页面结构	Read page	src/ui/views/chat/browser_action_row.cpp:95
+1	点击元素	Click element	src/ui/views/chat/browser_action_row.cpp:102
+1	滚动页面	Scroll page	src/ui/views/chat/browser_action_row.cpp:121
+1	截取网页	Capture page	src/ui/views/chat/browser_action_row.cpp:127
+1	整页	Full page	src/ui/views/chat/browser_action_row.cpp:129
+1	等待页面	Wait for page	src/ui/views/chat/browser_action_row.cpp:132
+1	执行页面脚本	Run script	src/ui/views/chat/browser_action_row.cpp:140
+1	管理浏览器页签	Browser tabs	src/ui/views/chat/browser_action_row.cpp:144
+1	智能体请求使用系统级鼠标与键盘输入。\n允许后智能体可在当前会话内对目标桌面应用执行物理点击、键入与快捷键操作，点击停止可随时中止。	The agent requested system mouse/keyboard input control.\nOnce allowed, the agent can perform physical clicks, typing, and shortcuts on your desktop until stopped or revoked.	src/ui/views/chat/cua_prompt_seats.cpp:94
+1	允许智能体控制应用「{app}」？	Allow the agent to control "{app}"?	src/ui/views/chat/cua_prompt_seats.cpp:106
+1	\n路径：{path}	\nPath: {path}	src/ui/views/chat/cua_prompt_seats.cpp:110
+1	\n（授权后智能体可读取该应用界面结构与截屏；系统鼠键输入需在插件页额外开启。）	\n(Allows reading the app's UI tree and screenshots; system mouse/keyboard input requires separate approval.)	src/ui/views/chat/cua_prompt_seats.cpp:113
+1	等待审批工具执行…	Waiting for tool approval…	src/ui/state/interaction_gate.cpp:181
+1	等待确认 SSH 主机密钥指纹…	Waiting to confirm the SSH host key fingerprint…	src/ui/state/interaction_gate.cpp:290
+1	等待审阅执行方案…	Waiting to review the execution plan…	src/ui/state/interaction_gate.cpp:293
+1	等待确认自动电脑操作…	Waiting to confirm computer use…	src/ui/state/interaction_gate.cpp:296
+1	等待回答澄清问题…	Waiting for answers to clarifying questions…	src/ui/state/interaction_gate.cpp:287
+1	工具 Schema	Tool Schema	src/ui/views/inspect/trajectory_inspector_view.cpp:411
+1	保存以清除已保存的 API 密钥。之后使用环境认证（{hint}）。	Apply to clear the saved API key. Environment authentication will be used ({hint}).	src/ui/views/settings/models_form_sections.cpp:137
+1	不重试	Off (No retry)	src/ui/views/settings/models_form_sections.cpp:191
+1	不支持的重试策略模式。	Unsupported retry policy mode.	src/ui/views/settings/models_editor.cpp:174
+1	API 参数值会写入请求的推理强度字段（如 OpenAI 的 reasoning_effort），默认与档位名相同；如有不同，以模型提供商的 API 文档为准。只有模型支持关闭思考时才添加 Off。它的参数值可以留空：留空时发送 API 协议自带的关闭指令，协议没有则不发送；填写后，接受参数值的协议会原样发送。	The API value is sent in the request's reasoning-effort field, such as OpenAI's reasoning_effort. It defaults to the level name; if the model provider's API documentation specifies another value, use that. Add Off only if the model can turn reasoning off. Its API value is optional: when empty, the API protocol's own off instruction is sent, if any; when filled, protocols that accept a value send it as written.	src/ui/views/settings/models_form_sections.cpp:453
+1	删除主机 {id}？	Delete host {id}?	src/ui/views/settings/settings_ssh_modals.cpp:683
+1	删除 {id} 将移除该主机配置、断开活跃连接与端口转发，并同步清除已保存的加密凭据。	Deleting {id} removes its profile, closes active connections/forwards, and deletes stored credentials.	src/ui/views/settings/settings_ssh_modals.cpp:697
+1	转发 {count} 条	{count} forward(s)	src/ui/views/settings/settings_ssh_view.cpp:519
+1	活跃连接 {count}	{count} active conn(s)	src/ui/views/settings/settings_ssh_view.cpp:648
+1	{count} 个已开启的自动化任务	{count} active automations	src/ui/views/chat/chat_header_view.cpp:294
+1	下次 {time}	Next: {time}	src/ui/views/chat/chat_header_view.cpp:349
+1	推理等级	Reasoning effort	src/ui/views/chat/hero_controls_view.cpp:954
+1	请先完成或跳过第 {n} 题	Please answer or skip question {n} first	src/ui/views/chat/composer_prompts_view.cpp:349
+1	只读访问工作区，禁止修改文件与执行写命令	Read-only workspace access; blocks edits and write commands	src/ui/views/chat/composer_dock_command_popup.cpp:149
+1	允许在当前工作区内读写文件与运行命令	Read, edit files, and run commands inside workspace	src/ui/views/chat/composer_dock_command_popup.cpp:152
+1	由审查模型按整条回复审查工具调用，拒绝则整批不执行	Reviews each response's tool calls together; a denial stops the whole response	src/ui/views/chat/composer_dock_command_popup.cpp:155
+1	关闭沙箱与审批门控，允许直接访问本机系统	Disables sandbox and approval gates across the system	src/ui/views/chat/composer_dock_command_popup.cpp:158
+1	提供商默认	Provider default	src/ui/views/chat/hero_controls_view.cpp:171
+1	极低	Minimal	src/ui/views/chat/hero_controls_view.cpp:173
+1	超高	Extra High	src/ui/views/chat/hero_controls_view.cpp:177
+1	极高	Max	src/ui/views/chat/hero_controls_view.cpp:178
+1	自动	Auto	src/ui/views/chat/composer_dock_command_popup.cpp:155
