@@ -59,6 +59,113 @@ bool isAutoReviewErrorSummary(const std::wstring& summary) {
          summary.starts_with(L"Auto mode is not available, so this call was not executed.");
 }
 
+// 工具结果的 meta.autoReview：批审查写入的每调用事实（decider/outcome/risk/approval）
+struct AutoReviewBadgeInfo {
+  std::string decider;
+  std::string outcome;
+  std::string risk;
+  std::string approval;
+  bool present() const noexcept { return !decider.empty() || !outcome.empty(); }
+};
+
+AutoReviewBadgeInfo autoReviewBadgeOf(const ChatDisplayItem& item) {
+  AutoReviewBadgeInfo info;
+  if (!item.hasToolMeta() || item.tool_meta_json.find("\"autoReview\"") == std::string::npos) return info;
+  const nlohmann::json meta = item.parseToolMeta();
+  if (!meta.is_object() || !meta.contains("autoReview") || !meta["autoReview"].is_object()) return info;
+  const auto& ar = meta["autoReview"];
+  auto read_str = [&ar](const char* key) {
+    auto it = ar.find(key);
+    return (it != ar.end() && it->is_string()) ? it->get<std::string>() : std::string{};
+  };
+  info.decider = read_str("decider");
+  info.outcome = read_str("outcome");
+  info.risk = read_str("risk");
+  info.approval = read_str("approval");
+  return info;
+}
+
+// 盾牌悬停文案（对齐上游 ReviewBadge 的 hover 文案与风险等级）
+std::wstring autoReviewHoverText(const AppController& ctrl, const AutoReviewBadgeInfo& info) {
+  const auto risk_text = [&ctrl](const std::string& risk) -> std::wstring {
+    if (risk == "low") return std::wstring(ctrl.tr(L"低风险", L"low risk"));
+    if (risk == "medium") return std::wstring(ctrl.tr(L"中风险", L"medium risk"));
+    if (risk == "high") return std::wstring(ctrl.tr(L"高风险", L"high risk"));
+    return {};
+  };
+  if (info.decider == "safe-call") return std::wstring(ctrl.tr(L"已允许：安全操作", L"Allowed: safe action"));
+  if (info.decider == "user") {
+    if (info.outcome == "allowed") return std::wstring(ctrl.tr(L"用户已允许", L"Allowed by user"));
+    if (info.outcome == "rejected") return std::wstring(ctrl.tr(L"用户已拒绝", L"Rejected by user"));
+    return std::wstring(ctrl.tr(L"自动授权失败", L"Auto authorization failed"));
+  }
+  if (info.decider == "nobody") return std::wstring(ctrl.tr(L"自动授权失败", L"Auto authorization failed"));
+  if (info.outcome == "stopped") {
+    return std::wstring(ctrl.tr(L"已停止：另一个调用被拒绝", L"Stopped: another call was rejected"));
+  }
+  const std::wstring risk = risk_text(info.risk);
+  if (info.outcome == "rejected") {
+    if (info.approval == "forbidden") {
+      return std::wstring(ctrl.tr(L"已拒绝：与指令冲突", L"Rejected: conflicts with instructions"));
+    }
+    return risk.empty() ? std::wstring(ctrl.tr(L"已拒绝", L"Rejected"))
+                        : std::wstring(ctrl.tr(L"已拒绝：", L"Rejected: ")) + risk;
+  }
+  if (risk.empty()) return std::wstring(ctrl.tr(L"已允许", L"Allowed"));
+  return std::wstring(ctrl.tr(L"已允许：", L"Allowed: ")) + risk;
+}
+
+// 工具行 Auto 盾牌：safe-call 显示只读盾牌，已审查/已停止/已拒绝显示 Auto 盾牌胶囊（高风险/停止警告、拒绝危险），
+// 审查失败的调用显示斜杠盾牌；被拒/停止/无人可问时在盾牌旁显示短标签。
+void renderAutoReviewBadge(const AutoReviewBadgeInfo& info,
+                           const AppController& ctrl,
+                           const DshPalette& pal) {
+  if (!info.present()) return;
+  const bool reviewer = info.decider == "reviewer";
+  const bool failed = info.decider == "user" || info.decider == "nobody";
+  const bool rejected = info.outcome == "rejected";
+  const bool stopped = info.outcome == "stopped";
+  const bool danger = rejected || info.decider == "nobody";
+  const bool warning = !danger && (stopped || (reviewer && info.risk == "high"));
+  const bool capsule = reviewer || danger || warning;
+  std::wstring text;
+  if (rejected) text = std::wstring(ctrl.tr(L"已拒绝", L"Rejected"));
+  else if (stopped) text = std::wstring(ctrl.tr(L"已停止", L"Stopped"));
+  else if (info.decider == "nobody") text = std::wstring(ctrl.tr(L"失败", L"Failed"));
+  const el::Color fg = danger ? pal.danger : (warning ? pal.warning : pal.text_tertiary);
+  const DshIcon icon = info.decider == "safe-call" ? DshIcon::PermReadOnly
+                      : (failed ? DshIcon::PermAutoReviewOff : DshIcon::PermAutoReview);
+  const el::Color bg = danger ? pal.danger.withAlpha(0.10f)
+                       : (warning ? pal.warning.withAlpha(0.12f)
+                                  : (capsule ? pal.bg_hover : el::Color(0u)));
+  const std::wstring hover = autoReviewHoverText(ctrl, info);
+  renderDshTooltip(
+      hover, el::Placement::AboveCenter,
+      [&]() {
+        el::ui::Row(el::Mod()
+                        .fixedHeight(18.f)
+                        .padding(capsule ? 5.f : 0.f, 0.f, capsule ? 5.f : 0.f, 0.f)
+                        .gapSize(4.f)
+                        .radius(999.f)
+                        .background(bg)
+                        .alignItems(el::Align::Center),
+                    [&]() {
+                      renderDshIcon(icon, 12.f, fg);
+                      if (!text.empty()) {
+                        el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+                        tf.size = 11.f;
+                        tf.weight = 400;
+                        tf.lineHeight = 14.f;
+                        el::ui::TextProps tp{text, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                        tp.fontSpec = &tf;
+                        tp.wrap = false;
+                        el::ui::Text(tp);
+                      }
+                    });
+      },
+      {}, 200, false);
+}
+
 // read/read_image/web/search 与文件改写行的展开态不展示入参 JSON，只保留 OUT 文本
 bool isOutputOnlyVariant(ToolVariant v) noexcept {
   return v == ToolVariant::Read || v == ToolVariant::Write || v == ToolVariant::Edit ||
@@ -452,6 +559,12 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
                 tp.wrap = false;
                 el::ui::Text(tp, el::Mod().fixedWidth(title_w));
 
+                // Auto 会话的工具行显示审查盾牌（safe-call / 已审查风险 / 拒绝 / 停止 / 审查失败）
+                if (!as_program_source) {
+                  const AutoReviewBadgeInfo ar = autoReviewBadgeOf(item);
+                  if (ar.present()) renderAutoReviewBadge(ar, *ctrl, pal);
+                }
+
                 if (is_timeline_tasks && tl_rc.valid) {
                   renderTimelineTaskRowHeaderInline(*ctrl, tl_rc, is_open, secondary_fs, row_lh, title_tok, pal);
                 } else if (!as_program_source) {
@@ -782,6 +895,10 @@ void renderProgramCallItem(const std::shared_ptr<AppController>& ctrl,
                 dp.ellipsis = true;
                 el::ui::Text(dp, el::Mod().growWeight(1.f));
               }
+            }
+
+            if (const AutoReviewBadgeInfo ar = autoReviewBadgeOf(item); ar.present()) {
+              renderAutoReviewBadge(ar, *ctrl, pal);
             }
 
             if (!state_detail.empty()) {

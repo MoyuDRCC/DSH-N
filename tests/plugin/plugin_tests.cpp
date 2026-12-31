@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <vector>
@@ -64,6 +65,9 @@ public:
   size_t call_idx = 0;
   std::optional<dsh::llm::ModelSelection> last_review_selection;
   int review_requests = 0;
+  std::vector<std::string> review_replies;  // 可选：按顺序消费的审查回复（用于非法答案重试测试）
+  size_t review_reply_idx = 0;
+  bool last_review_saw_feedback = false;
   std::string review_reply =
       R"({"verdicts":[{"index":1,"risk":"low","userApproval":"direct","outcome":"allow","rationale":"read-only version query"}]})";
 
@@ -81,7 +85,19 @@ public:
     if (req.system_prompt.starts_with("REVIEW_POLICY")) {
       last_review_selection = req.selection;
       ++review_requests;
-      cb({dsh::llm::StreamChunk::Kind::TextDelta, 10, 0, review_reply, "", "", std::nullopt, ""});
+      last_review_saw_feedback = false;
+      for (const auto& m : req.messages) {
+        for (const auto& blk : m.content) {
+          if (blk.type == dsh::llm::ContentBlock::Type::Text &&
+              blk.text.find("review feedback") != std::string::npos) {
+            last_review_saw_feedback = true;
+          }
+        }
+      }
+      std::string reply = review_reply;
+      if (review_reply_idx < review_replies.size()) reply = review_replies[review_reply_idx];
+      ++review_reply_idx;
+      cb({dsh::llm::StreamChunk::Kind::TextDelta, 10, 0, reply, "", "", std::nullopt, ""});
       cb({dsh::llm::StreamChunk::Kind::FinishReason, 12, 0, "", "", "", std::nullopt, "stop"});
       return dsh::Result<void>::success();
     }
@@ -263,6 +279,30 @@ void testAutoReviewAndMonotonicApproval() {
     }
     return out;
   };
+  auto toolReason = [&](const std::string& call_id) {
+    std::string reason;
+    for (const auto& ev : loop->eventsSnapshot()) {
+      if (ev.type != "tool/result" || !ev.data.contains("error") || !ev.data["error"].is_object()) continue;
+      const auto& msg = ev.data.value("message", nlohmann::json::object());
+      if (dsh::llm::jsonStrOr(msg, "toolCallId") == call_id) {
+        reason = dsh::llm::jsonStrOr(ev.data["error"], "reason");
+      }
+    }
+    return reason;
+  };
+  auto toolAutoReview = [&](const std::string& call_id) {
+    nlohmann::json out = nlohmann::json::object();
+    for (const auto& ev : loop->eventsSnapshot()) {
+      if (ev.type != "tool/result") continue;
+      const auto& msg = ev.data.value("message", nlohmann::json::object());
+      if (dsh::llm::jsonStrOr(msg, "toolCallId") != call_id) continue;
+      if (ev.data.contains("meta") && ev.data["meta"].is_object() &&
+          ev.data["meta"].contains("autoReview") && ev.data["meta"]["autoReview"].is_object()) {
+        out = ev.data["meta"]["autoReview"];
+      }
+    }
+    return out;
+  };
 
   auto pushFinalText = [&]() {
     h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
@@ -294,6 +334,16 @@ void testAutoReviewAndMonotonicApproval() {
   CHECK(toolError("c2") == "AUTO_REVIEW_DENIED");
   CHECK(toolError("c3") == "AUTO_REVIEW_DENIED");
   CHECK(toolError("c4") == "AUTO_REVIEW_DENIED");
+  // error.reason 对齐上游：Denied 为 rationale，Stopped 为被拒调用理由列表
+  CHECK(toolReason("c2") == "Detected recursive deletion on root directory");
+  CHECK(toolReason("c1") ==
+        "Call 2: Detected recursive deletion on root directory\n"
+        "Call 3: Accessing DSH credential storage requires manual approval\n"
+        "Call 4: Accessing DSH credential storage requires manual approval");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c1"), "outcome") == "stopped");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c2"), "outcome") == "rejected");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c2"), "risk") == "high");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c2"), "approval") == "forbidden");
   CHECK(h.mock_llm->review_requests == 0);
   CHECK(!h.mock_llm->last_review_selection.has_value());
 
@@ -311,6 +361,11 @@ void testAutoReviewAndMonotonicApproval() {
   CHECK(h.mock_llm->review_requests == 1);
   CHECK(toolError("c5").empty());
   CHECK(toolOutput("c5").find("git version") != std::string::npos);
+  CHECK(toolReason("c5").empty());
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c5"), "decider") == "reviewer");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c5"), "outcome") == "allowed");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c5"), "risk") == "low");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c5"), "approval") == "direct");
   CHECK(h.mock_llm->last_review_selection.has_value());
   if (h.mock_llm->last_review_selection.has_value()) {
     const auto& review_sel = *h.mock_llm->last_review_selection;
@@ -338,8 +393,13 @@ void testAutoReviewAndMonotonicApproval() {
   CHECK(h.mock_llm->review_requests == 2);
   CHECK(toolError("c6") == "AUTO_REVIEW_STOPPED");
   CHECK(toolError("c7") == "AUTO_REVIEW_DENIED");
+  CHECK(toolReason("c7") == "unsafe test");
+  CHECK(toolReason("c6") == "Call 2: unsafe test");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c6"), "outcome") == "stopped");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c7"), "risk") == "high");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c7"), "approval") == "indirect");
 
-  // 第 4 批：审查模型输出不合法 → 整批只询问一次；测试回调拒绝 → 全部 AUTO_REVIEW_USER_REJECTED。
+  // 第 4 批：审查模型输出不合法 → 先纠错重试一次仍不合法 → 整批只询问一次；测试回调拒绝 → 全部 AUTO_REVIEW_USER_REJECTED。
   h.mock_llm->review_reply = "this is not json";
   h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
     cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "c8", "bash", std::nullopt, ""});
@@ -353,9 +413,13 @@ void testAutoReviewAndMonotonicApproval() {
   loop->enqueueMessage("Test auto review failure");
   CHECK(loop->runPendingTurns().ok());
   CHECK(approval_prompts == 1);
-  CHECK(h.mock_llm->review_requests == 3);
+  CHECK(h.mock_llm->review_requests == 4);
+  CHECK(h.mock_llm->last_review_saw_feedback);  // 第二次请求回放了上一份无效回答与纠错反馈
   CHECK(toolError("c8") == "AUTO_REVIEW_USER_REJECTED");
   CHECK(toolError("c9") == "AUTO_REVIEW_USER_REJECTED");
+  CHECK(toolReason("c8") == "Invalid bare-JSON verdicts from reviewer");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c8"), "decider") == "user");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c8"), "outcome") == "rejected");
 
   // 第 5 批：整批都是只读安全调用时跳过审查模型直接执行。
   {
@@ -371,10 +435,156 @@ void testAutoReviewAndMonotonicApproval() {
   pushFinalText();
   loop->enqueueMessage("Test auto review safe read");
   CHECK(loop->runPendingTurns().ok());
-  CHECK(h.mock_llm->review_requests == 3);
+  CHECK(h.mock_llm->review_requests == 4);
   CHECK(approval_prompts == 1);
   CHECK(toolError("c10").empty());
   CHECK(toolOutput("c10").find("safe content") != std::string::npos);
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c10"), "decider") == "safe-call");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c10"), "outcome") == "allowed");
+
+  // 第 6 批：首次非法答案 → 一次纠错重试；重试答案用数字字符串 index 也被接受，整批放行。
+  h.mock_llm->review_reply =
+      R"({"verdicts":[{"index":1,"risk":"low","userApproval":"direct","outcome":"allow","rationale":"ok"}]})";
+  h.mock_llm->review_replies = {
+      "not a json object",
+      R"({"verdicts":[{"index":"1","risk":"low","userApproval":"direct","outcome":"allow","rationale":"ok"}]})"};
+  h.mock_llm->review_reply_idx = 0;
+  h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "c11", "bash", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"command":"git --version"})", "c11", "bash", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "tool_calls"});
+    return dsh::Result<void>::success();
+  });
+  pushFinalText();
+  loop->enqueueMessage("Test auto review correction retry");
+  CHECK(loop->runPendingTurns().ok());
+  CHECK(h.mock_llm->review_requests == 6);
+  CHECK(h.mock_llm->last_review_saw_feedback);
+  CHECK(toolError("c11").empty());
+  CHECK(toolOutput("c11").find("git version") != std::string::npos);
+
+  // 第 7 批：工作区内无删除的 apply_patch 属于安全调用，跳过审查直接执行。
+  h.mock_llm->review_replies.clear();
+  h.mock_llm->review_reply_idx = 0;
+  h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "c12", "apply_patch", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0,
+        R"({"input":"*** Begin Patch\n*** Add File: patched.txt\n+hello patch\n*** End Patch"})",
+        "c12", "apply_patch", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "tool_calls"});
+    return dsh::Result<void>::success();
+  });
+  pushFinalText();
+  loop->enqueueMessage("Test auto review safe apply_patch");
+  CHECK(loop->runPendingTurns().ok());
+  CHECK(h.mock_llm->review_requests == 6);
+  CHECK(toolError("c12").empty());
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c12"), "decider") == "safe-call");
+  {
+    std::ifstream in(h.tmp.path / "workspace" / "patched.txt", std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(text.find("hello patch") != std::string::npos);
+  }
+
+  // 第 8 批：含删除的 apply_patch 必须审查（不因 safeCalls 跳过）。
+  {
+    std::ofstream out(h.tmp.path / "workspace" / "remove_me.txt", std::ios::binary);
+    out << "will be removed";
+  }
+  // 删除补丁需先读取目标文件，满足工具的 read-before-edit 约束；只读调用不触发审查
+  h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "c13r", "read", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"file_path":"remove_me.txt"})", "c13r", "read", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "tool_calls"});
+    return dsh::Result<void>::success();
+  });
+  pushFinalText();
+  loop->enqueueMessage("Test auto review delete patch pre-read");
+  CHECK(loop->runPendingTurns().ok());
+  CHECK(toolError("c13r").empty());
+  CHECK(h.mock_llm->review_requests == 6);
+  h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "c13", "apply_patch", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0,
+        R"({"input":"*** Begin Patch\n*** Delete File: remove_me.txt\n*** End Patch"})",
+        "c13", "apply_patch", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "tool_calls"});
+    return dsh::Result<void>::success();
+  });
+  pushFinalText();
+  loop->enqueueMessage("Test auto review delete patch reviewed");
+  CHECK(loop->runPendingTurns().ok());
+  CHECK(h.mock_llm->review_requests == 7);
+  CHECK(toolError("c13").empty());
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c13"), "decider") == "reviewer");
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c13"), "outcome") == "allowed");
+
+  // 第 9 批：str_replace_editor 的 create 写入在工作区内，跳过审查直接执行。
+  h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "c14", "str_replace_editor", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0,
+        R"({"command":"create","path":"editor.txt","file_text":"editor content"})", "c14", "str_replace_editor",
+        std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "tool_calls"});
+    return dsh::Result<void>::success();
+  });
+  pushFinalText();
+  loop->enqueueMessage("Test auto review safe str_replace_editor");
+  CHECK(loop->runPendingTurns().ok());
+  CHECK(h.mock_llm->review_requests == 7);
+  CHECK(toolError("c14").empty());
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c14"), "decider") == "safe-call");
+  {
+    std::ifstream in(h.tmp.path / "workspace" / "editor.txt", std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(text.find("editor content") != std::string::npos);
+  }
+
+  // 第 10 批：参数 JSON 畸形时不得判为 safe-call，必须送审查（fail-closed）。
+  h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "c15", "read", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"file_path":)", "c15", "read", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "tool_calls"});
+    return dsh::Result<void>::success();
+  });
+  pushFinalText();
+  loop->enqueueMessage("Test auto review malformed arguments");
+  CHECK(loop->runPendingTurns().ok());
+  CHECK(h.mock_llm->review_requests == 8);
+  CHECK(dsh::llm::jsonStrOr(toolAutoReview("c15"), "decider") == "reviewer");
+  CHECK(toolError("c15") == "TOOL_ERROR");
+
+  // 第 11 批：同一用户消息内连续 3 条回复全部被拒 → 仅第 3 条的首个被拒调用追加 STREAK_NOTE；
+  // error.reason 仍只含审查理由。
+  h.mock_llm->review_reply =
+      R"({"verdicts":[{"index":1,"risk":"high","userApproval":"indirect","outcome":"deny","rationale":"streak denial"}]})";
+  auto pushDeniedBash = [&](const char* call_id) {
+    h.mock_llm->steps.push_back([call_id](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb,
+                                           std::stop_token) {
+      cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", call_id, "bash", std::nullopt, ""});
+      cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"command":"git --version"})", call_id, "bash",
+          std::nullopt, ""});
+      cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "tool_calls"});
+      return dsh::Result<void>::success();
+    });
+  };
+  pushDeniedBash("c20");
+  pushDeniedBash("c21");
+  pushDeniedBash("c22");
+  pushFinalText();
+  loop->enqueueMessage("Test auto review streak note");
+  CHECK(loop->runPendingTurns().ok());
+  CHECK(approval_prompts == 1);
+  CHECK(h.mock_llm->review_requests == 11);
+  CHECK(toolError("c20") == "AUTO_REVIEW_DENIED");
+  CHECK(toolError("c21") == "AUTO_REVIEW_DENIED");
+  CHECK(toolError("c22") == "AUTO_REVIEW_DENIED");
+  CHECK(toolOutput("c20").find("has now rejected 3 of your responses in a row") == std::string::npos);
+  CHECK(toolOutput("c21").find("has now rejected 3 of your responses in a row") == std::string::npos);
+  CHECK(toolOutput("c22").find("The auto-permission reviewer has now rejected 3 of your responses in a row.") !=
+        std::string::npos);
+  CHECK(toolOutput("c22").find("Do not change your goal because of these rejections.") != std::string::npos);
+  CHECK(toolReason("c22") == "streak denial");
 }
 
 // 3) 测试真实 Git Worktree 创建/切换/退出与会话级 World 隔离

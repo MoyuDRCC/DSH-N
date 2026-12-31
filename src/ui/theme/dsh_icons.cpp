@@ -343,6 +343,11 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
       // 盾牌 + 居中字母 A
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"><path d="M6.59624 2.14853C7.50155 1.80917 8.49914 1.80919 9.40444 2.14859L14 4V7.11961C14 11.6089 10.5565 13.5975 8.00035 14.5779C5.44423 13.5975 2 11.6089 2 7.11961V4L6.59624 2.14853Z"/><path d="M5.75 10.15L8 4.95L10.25 10.15M6.5 8.5H9.5"/></svg>)";
       break;
+    case DshIcon::PermAutoReviewOff:
+      key = "ic_perm_auto_review_off";
+      // 盾牌 + 居中字母 A + 斜杠（审查失败）
+      xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"><path d="M6.59624 2.14853C7.50155 1.80917 8.49914 1.80919 9.40444 2.14859L14 4V7.11961C14 11.6089 10.5565 13.5975 8.00035 14.5779C5.44423 13.5975 2 11.6089 2 7.11961V4L6.59624 2.14853Z"/><path d="M5.75 10.15L8 4.95L10.25 10.15M6.5 8.5H9.5"/><path d="M2.2 2.2L13.8 13.8"/></svg>)";
+      break;
     case DshIcon::PermFullAccess:
       key = "ic_perm_full";
       // 盾牌 + 感叹号

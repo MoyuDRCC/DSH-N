@@ -55,6 +55,7 @@ inline BatchAutoReviewResult runBatchAutoReview(const BatchExecutionEnv& env,
     unavailable.message = "Auto mode is not available, so this call was not executed.";
     unavailable.error_name = "AutoPresetUnavailableError";
     unavailable.error_code = "AUTO_PRESET_UNAVAILABLE";
+    unavailable.decider = "nobody";
     out.verdicts.assign(total, unavailable);
     return out;
   }
@@ -110,14 +111,19 @@ inline BatchAutoReviewResult runBatchAutoReview(const BatchExecutionEnv& env,
       }
     }
     if (cancelled) {
-      for (auto& v : verdicts) v.kind = ToolBatchVerdict::Kind::Cancel;
+      for (auto& v : verdicts) {
+        v.kind = ToolBatchVerdict::Kind::Cancel;
+        v.decider = "user";
+      }
     } else if (approved) {
       for (auto& v : verdicts) {
         v.kind = ToolBatchVerdict::Kind::Allow;
+        v.decider = "user";  // 审查失败后由用户放行：盾牌按“用户已允许”展示
         v.message.clear();
         v.error_name.clear();
         v.error_code.clear();
         v.failure.clear();
+        v.error_reason.clear();
       }
     } else {
       for (size_t i = 0; i < verdicts.size(); ++i) {
@@ -130,13 +136,17 @@ inline BatchAutoReviewResult runBatchAutoReview(const BatchExecutionEnv& env,
                       "); it was not executed.";
           v.error_name = "AutoReviewUserRejectedError";
           v.error_code = "AUTO_REVIEW_USER_REJECTED";
+          v.decider = "user";
         } else {
           v.message = "The auto-permission reviewer couldn't review call " + position +
                       " of your response, so it was not executed: " + failure +
                       ". You cannot fix the reviewer. If this keeps happening, wrap up your work and stop.";
           v.error_name = "AutoReviewFailedError";
           v.error_code = "AUTO_REVIEW_FAILED";
+          v.decider = "nobody";
         }
+        // 上游 error.reason：审查失败/用户拒绝时只放 technical failure.message
+        v.error_reason = failure;
         v.failure.clear();
       }
     }
@@ -169,6 +179,13 @@ inline BatchAutoReviewResult runBatchAutoReview(const BatchExecutionEnv& env,
                   " in the same response. Make this call again on its own if it is still needed.";
       v.error_name = "AutoReviewStoppedError";
       v.error_code = "AUTO_REVIEW_STOPPED";
+      // 上游 error.reason：逐个被拒调用的 "Call N: rationale" 列表
+      std::string reasons;
+      for (const size_t pos : denied_positions) {
+        if (!reasons.empty()) reasons += "\n";
+        reasons += "Call " + std::to_string(pos) + ": " + verdicts[pos - 1].error_reason;
+      }
+      v.error_reason = std::move(reasons);
       v.failure.clear();
     }
     out.allowed = false;
@@ -190,6 +207,26 @@ inline bool applyBatchVerdict(const ToolBatchVerdict& verdict, ToolResult& resul
     result.error_code = verdict.error_code;
   }
   return true;
+}
+
+// 将一条批裁决转换为 tool/result.meta.autoReview（工具行盾牌读取的每调用审查事实）
+inline nlohmann::json autoReviewMetaOf(const ToolBatchVerdict& v) {
+  std::string decider = v.decider;
+  if (decider.empty()) {
+    decider = (v.kind == ToolBatchVerdict::Kind::Allow && v.risk.empty()) ? "safe-call" : "reviewer";
+  }
+  std::string outcome = "allowed";
+  if (v.kind == ToolBatchVerdict::Kind::Stopped) {
+    outcome = "stopped";
+  } else if (v.kind == ToolBatchVerdict::Kind::Deny) {
+    outcome = decider == "nobody" ? "not-run" : "rejected";
+  } else if (v.kind == ToolBatchVerdict::Kind::Cancel || v.kind == ToolBatchVerdict::Kind::Failed) {
+    outcome = "not-run";
+  }
+  nlohmann::json meta = {{"decider", decider}, {"outcome", outcome}};
+  if (!v.risk.empty()) meta["risk"] = v.risk;
+  if (!v.user_approval.empty()) meta["approval"] = v.user_approval;
+  return meta;
 }
 
 }  // namespace dsh::agent::detail

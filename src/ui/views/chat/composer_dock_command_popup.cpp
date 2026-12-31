@@ -151,8 +151,8 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
         {"workspace-write", L"工作区内修改", L"Workspace Write",
          L"允许在当前工作区内读写文件与运行命令", L"Read, edit files, and run commands inside workspace",
          L"", false, false},
-        {"auto", L"自动审查", L"Auto review",
-         L"由分类器自动放行安全操作并拦截高风险行为", L"Automatically approves safe actions and flags risky ones",
+        {"auto", L"自动", L"Auto",
+         L"由审查模型按整条回复审查工具调用，拒绝则整批不执行", L"Reviews each response's tool calls together; a denial stops the whole response",
          L"EXP", false, true},
         {"danger-full-access", L"完全权限", L"Full access",
          L"关闭沙箱与审批门控，允许直接访问本机系统", L"Disables sandbox and approval gates across the system",
@@ -225,7 +225,7 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
     el::ui::DialogProps dp;
     dp.width = 440.f;
     dp.title = is_full ? ctrl->tr(L"切换到完全权限", L"Switch to Full access")
-                       : ctrl->tr(L"启用自动审查模式", L"Enable Auto review");
+                       : ctrl->tr(L"启用自动权限模式", L"Enable Auto permission mode");
     dp.onClose = [confirm_perm, confirm_ack]() mutable {
       confirm_perm.set({});
       confirm_ack.set(false);
@@ -238,8 +238,8 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
                 is_full
                     ? ctrl->tr(L"完全权限会关闭沙箱隔离与命令审批，Agent 可直接读写工作区外文件并执行任意系统命令。",
                                L"Full access disables sandboxing and command approvals; the agent can access files and run commands across your system.")
-                    : ctrl->tr(L"自动审查为实验功能，将在多数操作中跳过手动确认并由审查器自动判定放行。",
-                               L"Auto review is experimental and automatically approves most actions without manual confirmation."),
+                    : ctrl->tr(L"自动权限模式会在工具调用执行前，由审查模型按整条回复统一审查：任一调用被拒绝时，该回复的所有调用都不会执行；仅审查失败时会询问你一次。整条回复都是安全调用时默认跳过审查，可在插件设置中关闭。自动审查并非万无一失，仍可能漏掉危险操作。",
+                               L"Auto permission mode reviews each response's tool calls together before they run: if it denies any call, none of the response's calls runs, and you are asked only once when the review fails. A response whose calls are all safe skips review by default; turn this off in the plugin settings. Automated review is not foolproof and can still miss unsafe actions."),
                 13.f, el::Tk::kColorTextSecondary, 400, el::Tk::kFontBase, false, el::Mod().fillMaxWidth());
             el::ui::CheckboxProps cbp;
             cbp.checked = confirm_ack.get();

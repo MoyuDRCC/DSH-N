@@ -407,7 +407,7 @@ float measurePermissionPickerWidth(const std::shared_ptr<AppController>& ctrl, b
   const std::string pmode = ctrl->activeSessionPermissionMode();
   std::wstring_view perm_lbl = ctrl->tr(L"工作区内修改", L"Workspace Write");
   if (pmode == "read-only") perm_lbl = ctrl->tr(L"仅可查看", L"Read Only");
-  else if (pmode == "auto" && auto_review_on) perm_lbl = ctrl->tr(L"自动审查", L"Auto review");
+  else if (pmode == "auto" && auto_review_on) perm_lbl = ctrl->tr(L"自动", L"Auto");
   else if (pmode == "danger-full-access" || (pmode == "auto" && !auto_review_on)) perm_lbl = ctrl->tr(L"完全权限", L"Full access");
   else if (pmode == "custom") perm_lbl = ctrl->tr(L"自定义权限", L"Custom");
 
@@ -430,7 +430,7 @@ void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl,
     perm_lbl = ctrl->tr(L"仅可查看", L"Read Only");
   } else if (pmode == "auto" && auto_review_on) {
     perm_icon = DshIcon::PermAutoReview;
-    perm_lbl = ctrl->tr(L"自动审查", L"Auto review");
+    perm_lbl = ctrl->tr(L"自动", L"Auto");
   } else if (pmode == "danger-full-access" || (pmode == "auto" && !auto_review_on)) {
     perm_icon = DshIcon::PermFullAccess;
     perm_lbl = ctrl->tr(L"完全权限", L"Full access");
@@ -451,7 +451,7 @@ void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl,
   static constexpr PermOption kOptions[] = {
       {"read-only", DshIcon::PermReadOnly, L"仅可查看", L"Read Only", false, false},
       {"workspace-write", DshIcon::PermWorkspaceWrite, L"工作区内修改", L"Workspace Write", false, false},
-      {"auto", DshIcon::PermAutoReview, L"自动审查", L"Auto review", false, true},
+      {"auto", DshIcon::PermAutoReview, L"自动", L"Auto", false, true},
       {"danger-full-access", DshIcon::PermFullAccess, L"完全权限", L"Full access", true, false},
   };
 
@@ -561,10 +561,10 @@ void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl,
           });
     });
 
-    // 实验性「自动审查 (auto)」权限风险确认对话框
+    // 实验性「自动 (auto)」权限风险确认对话框（0.4.1 语义：按回复整体审查、拒绝即不执行、仅审查失败询问一次）
     el::ui::Key(0xD51103u, [&]() {
       el::ui::DialogProps adp;
-      adp.title = ctrl->tr(L"启用实验性「自动审查」模式", L"Enable experimental Auto review mode");
+      adp.title = ctrl->tr(L"启用自动权限模式（实验）？", L"Enable Auto permission mode (experimental)?");
       adp.width = 430.f;
       adp.onClose = [auto_confirm_open, auto_ack]() mutable {
         auto_confirm_open.set(false);
@@ -576,14 +576,14 @@ void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl,
             el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
               el::ui::Text(
                   el::ui::TextProps{
-                      ctrl->tr(L"自动审查模式会结合内置规则自动评估并放行低风险变更，仅在检测到高风险命令时中断确认。该模式仍在实验阶段，请谨慎启用。",
-                               L"Auto review evaluates tool calls automatically and only prompts on high-risk actions. This mode is experimental."),
+                      ctrl->tr(L"自动权限模式会在工具调用执行前，由审查模型按整条回复统一审查：任一调用被拒绝时，该回复的所有调用都不会执行；仅审查失败时会询问你一次。默认情况下，整条回复都是安全调用时可跳过审查，可在插件设置中关闭。自动审查并非万无一失，仍可能漏掉危险操作，该模式仍属实验性。",
+                               L"Auto permission mode reviews each response's tool calls together with a reviewer model before they run: if it denies any call, none of the response's calls runs, and you are asked only once when the review fails. A response whose calls are all safe skips review by default; turn this off in the plugin settings. Automated review is not foolproof and can still miss unsafe actions. This mode is experimental."),
                       el::Tk::kFontBase, el::Tk::kColorTextRegular},
                   el::Mod().fillMaxWidth());
               el::ui::CheckboxProps ck;
               ck.checked = auto_ack.get();
-              ck.label = ctrl->tr(L"我已知晓实验性自动审查可能自动执行常规命令的风险",
-                                  L"I acknowledge the risks of experimental auto-approved commands");
+              ck.label = ctrl->tr(L"我已了解自动审查可能放行或拒绝调用的风险",
+                                  L"I understand that automated review can allow or deny calls");
               ck.onChange = [auto_ack](bool v) mutable { auto_ack.set(v); };
               el::ui::Checkbox(ck);
             });
@@ -600,7 +600,7 @@ void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl,
               el::ui::Button(cancel);
 
               el::ui::ButtonProps ok;
-              ok.label = ctrl->tr(L"启用自动审查", L"Enable Auto review");
+              ok.label = ctrl->tr(L"启用自动", L"Enable Auto");
               ok.type = el::ui::ButtonType::Primary;
               ok.disabled = !auto_ack.get();
               ok.onClick = [ctrl, auto_confirm_open, auto_ack]() mutable {

@@ -326,6 +326,13 @@ Result<BatchExecutionOutcome> executeToolBatch(
     const auto& tc = *cs.raw;
     ToolResult tr = std::move(cs.result);
 
+    // Auto 模式：把每调用的审查事实写入结果 meta.autoReview，供工具行渲染盾牌/风险等级
+    if (batch_auto_reviewed && cs.index < batch_verdicts.size()) {
+      const auto& v = batch_verdicts[cs.index];
+      if (!tr.meta.has_value() || tr.meta->is_null()) tr.meta = nlohmann::json::object();
+      if (tr.meta->is_object()) (*tr.meta)["autoReview"] = detail::autoReviewMetaOf(v);
+    }
+
     // 无论正常执行还是预检/审批拦截，均统一运行 PostExecute 瀑布钩子
     if (env.bus) {
       ToolPostExecuteContext post_ctx{
@@ -397,10 +404,14 @@ Result<BatchExecutionOutcome> executeToolBatch(
       const std::string error_name = tr.error_name.empty() ? tc.tool_name : tr.error_name;
       const std::string error_code =
           tr.error_code.empty() ? (was_cancelled ? "CANCELLED" : "TOOL_ERROR") : tr.error_code;
+      // Auto 错误码下 error.reason 对齐上游：拒绝为 rationale，停止为被拒理由列表，失败/用户拒绝为技术原因；
+      // 其余工具错误继续使用完整输出正文。
+      const bool auto_reason = batch_auto_reviewed && cs.index < batch_verdicts.size() &&
+                               !batch_verdicts[cs.index].error_reason.empty();
       res_ev.data["error"] = {
           {"name", error_name},
           {"code", error_code},
-          {"reason", tr.output},
+          {"reason", auto_reason ? batch_verdicts[cs.index].error_reason : tr.output},
       };
     }
     if (auto r = appendSafeEvent(std::move(res_ev)); !r) return r.error();

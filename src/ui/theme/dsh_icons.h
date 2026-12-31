@@ -48,6 +48,7 @@ enum class DshIcon : uint8_t {
   PermReadOnly,
   PermWorkspaceWrite,
   PermAutoReview,
+  PermAutoReviewOff,
   PermFullAccess,
   WinMinimize,
   WinMaximize,

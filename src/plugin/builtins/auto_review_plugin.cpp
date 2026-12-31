@@ -1,6 +1,7 @@
 #include "plugin/builtins/builtin_registrars.h"
 
 #include "agent/execution_world.h"
+#include "agent/context_gov.h"
 #include "llm/auxiliary_model.h"
 #include "llm/types.h"
 
@@ -10,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -42,8 +44,93 @@ std::string truncateUtf8Safe(std::string_view s, size_t max_bytes) {
   return std::string(s.substr(0, cut)) + "...";
 }
 
-// 安全调用（跳过审查）：只读工具，或目标全部位于 Workspace write 可写范围且不含删除的写/编辑。
-// 带 sandbox_permissions、远端 SSH 写入、apply_patch（可能含删除/移动）与其余工具一律审查。
+// 与 patch_applier.cpp 的 stripDiffPrefix 一致：去掉统一 diff 头里的 a/ b/ 前缀、引号与行尾注解
+std::string stripPatchPathPrefix(std::string_view v) {
+  const size_t tab = v.find('\t');
+  if (tab != std::string_view::npos) v = v.substr(0, tab);
+  while (!v.empty() && (v.front() == ' ' || v.front() == '"')) v.remove_prefix(1);
+  while (!v.empty() && (v.back() == ' ' || v.back() == '"')) v.remove_suffix(1);
+  if (v.starts_with("a/") || v.starts_with("b/")) v.remove_prefix(2);
+  return std::string(v);
+}
+
+std::vector<std::string> splitPatchLines(std::string_view text) {
+  std::vector<std::string> lines;
+  size_t pos = 0;
+  while (pos < text.size()) {
+    const size_t nl = text.find('\n', pos);
+    std::string_view seg = nl == std::string_view::npos ? text.substr(pos) : text.substr(pos, nl - pos);
+    if (!seg.empty() && seg.back() == '\r') seg.remove_suffix(1);
+    lines.emplace_back(seg);
+    if (nl == std::string_view::npos) break;
+    pos = nl + 1;
+  }
+  return lines;
+}
+
+// 按 apply_patch 实际采用的格式（信封或统一 diff）提取写入目标；含删除或格式无法确认时返回 false 转审查。
+bool patchWriteTargets(std::string_view patch_text, std::vector<std::string>& targets) {
+  const std::vector<std::string> lines = splitPatchLines(patch_text);
+  const bool is_envelope = patch_text.find("*** Begin Patch") != std::string_view::npos ||
+                           patch_text.find("*** Update File:") != std::string_view::npos ||
+                           patch_text.find("*** Add File:") != std::string_view::npos ||
+                           patch_text.find("*** Delete File:") != std::string_view::npos;
+  if (is_envelope) {
+    size_t i = 0;
+    while (i < lines.size() && !lines[i].starts_with("*** Begin Patch")) ++i;
+    if (i < lines.size()) ++i;
+    while (i < lines.size()) {
+      const std::string& ln = lines[i];
+      if (ln.starts_with("*** End Patch")) break;
+      if (ln.empty()) { ++i; continue; }
+      if (ln.starts_with("*** Delete File: ")) return false;  // 删除补丁会销毁数据，必须审查
+      if (ln.starts_with("*** Add File: ")) {
+        targets.push_back(stripPatchPathPrefix(std::string_view(ln).substr(14)));
+      } else if (ln.starts_with("*** Update File: ")) {
+        targets.push_back(stripPatchPathPrefix(std::string_view(ln).substr(17)));
+        ++i;
+        if (i < lines.size() && lines[i].starts_with("*** Move to: ")) {
+          targets.push_back(stripPatchPathPrefix(std::string_view(lines[i]).substr(13)));
+          ++i;
+        }
+        while (i < lines.size() && !lines[i].starts_with("*** ")) ++i;
+        continue;
+      } else {
+        return false;  // 未知指令或信封格式外的非空行：无法确认不含删除/移动，保守转审查
+      }
+      ++i;
+      while (i < lines.size() && !lines[i].starts_with("*** ")) ++i;
+    }
+    return !targets.empty();
+  }
+  size_t i = 0;
+  while (i < lines.size()) {
+    const std::string& ln = lines[i];
+    if (ln.starts_with("--- ")) {
+      const std::string old_hdr = stripPatchPathPrefix(std::string_view(ln).substr(4));
+      ++i;
+      if (i >= lines.size() || !lines[i].starts_with("+++ ")) return false;
+      const std::string new_hdr = stripPatchPathPrefix(std::string_view(lines[i]).substr(4));
+      ++i;
+      if (old_hdr == "/dev/null") {
+        targets.push_back(new_hdr);
+      } else if (new_hdr == "/dev/null") {
+        return false;  // 删除文件必须审查
+      } else {
+        targets.push_back(old_hdr);
+        if (new_hdr != old_hdr) targets.push_back(new_hdr);
+      }
+      while (i < lines.size() && !lines[i].starts_with("--- ") && !lines[i].starts_with("diff --git ")) ++i;
+      continue;
+    }
+    ++i;
+  }
+  return !targets.empty();
+}
+
+// 安全调用（跳过审查）：只读工具，或目标全部位于 Workspace write 可写范围且不含删除的写/编辑；
+// 与上游 safe-calls.ts 一致：apply_patch 无删除时可跳过，str_replace_editor 非 view 校验 path。
+// 带 sandbox_permissions、远端 SSH 写入、参数解析失败与其余工具一律审查。
 bool isSafeCall(const agent::ToolBatchPreExecuteContext& batch,
                 const agent::ToolBatchPreExecuteContext::Call& call) {
   static const std::unordered_set<std::string> kReadOnlyTools = {
@@ -54,27 +141,41 @@ bool isSafeCall(const agent::ToolBatchPreExecuteContext& batch,
       "session_event_read", "session_event_search", "session_event_trace", "session_search", "session_trace",
       "todo_write", "ask_user_question",
   };
-  const auto& args = call.parsed_args;
+  // 与上游 JSON.parse 失败即转审查一致：调用参数必须在本地重新解析成功，不能沿用兜底的空对象
+  nlohmann::json args = nlohmann::json::object();
+  if (!call.raw_arguments.empty()) {
+    args = nlohmann::json::parse(call.raw_arguments, nullptr, false);
+    if (args.is_discarded()) return false;
+  }
   if (!args.is_object()) return false;
   // 显式提权请求永远不是常规安全调用
   if (args.contains("sandbox_permissions")) return false;
   if (kReadOnlyTools.contains(call.tool_name)) return true;
-  std::string target;
+  std::vector<std::string> targets;
   if (call.tool_name == "write" || call.tool_name == "edit") {
-    target = llm::jsonStrOr(args, "file_path");
+    if (!args.contains("file_path") || !args["file_path"].is_string()) return false;
+    targets.push_back(args["file_path"].get<std::string>());
   } else if (call.tool_name == "str_replace_editor") {
-    target = llm::jsonStrOr(args, "path");
-    if (target.empty()) return false;
+    if (!args.contains("path") || !args["path"].is_string()) return false;
+    // view 只读，任意路径都无需审查
     if (llm::jsonStrOr(args, "command") == "view") return true;
+    targets.push_back(args["path"].get<std::string>());
+  } else if (call.tool_name == "apply_patch") {
+    if (!args.contains("input") || !args["input"].is_string()) return false;
+    if (!patchWriteTargets(args["input"].get<std::string>(), targets)) return false;
   } else {
     return false;
   }
-  if (target.empty()) return false;
+  if (targets.empty()) return false;
   // 远端执行世界的可写目录不在宿主工作区范围内，任何远端写入都需审查
   if (!batch.world || batch.world->isRemote()) return false;
   auto ws_world = batch.world->cloneForSandboxMode(agent::SandboxMode::WorkspaceWrite);
   if (!ws_world) return false;
-  return static_cast<bool>(ws_world->resolveWorkspacePath(target, true));
+  for (const auto& target : targets) {
+    if (target.empty()) return false;
+    if (!ws_world->resolveWorkspacePath(target, true)) return false;
+  }
+  return true;
 }
 
 // 高危凭据外带与灾难性系统破坏特征：命中时直接拒绝自动放行，不交给模型判断
@@ -198,8 +299,21 @@ std::optional<std::vector<ParsedVerdict>> parseVerdicts(std::string_view raw_rep
           return std::nullopt;
         }
       }
-      if (!entry.contains("index") || !entry["index"].is_number_integer()) return std::nullopt;
-      const int64_t idx = entry["index"].get<int64_t>();
+      if (!entry.contains("index")) return std::nullopt;
+      // 与上游 verdict.ts 一致：部分模型把整数写成数字字符串（如 "1"），同样接受
+      int64_t idx = 0;
+      if (entry["index"].is_number_integer()) {
+        idx = entry["index"].get<int64_t>();
+      } else if (entry["index"].is_string()) {
+        const std::string digits = entry["index"].get<std::string>();
+        if (digits.empty() || digits.size() > 9 ||
+            !std::all_of(digits.begin(), digits.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+          return std::nullopt;
+        }
+        idx = std::stoll(digits);
+      } else {
+        return std::nullopt;
+      }
       if (idx < 1 || static_cast<size_t>(idx) > call_count || seen[static_cast<size_t>(idx - 1)]) return std::nullopt;
       if (!entry.contains("risk") || !entry["risk"].is_string() ||
           !entry.contains("outcome") || !entry["outcome"].is_string()) {
@@ -239,10 +353,16 @@ struct SessionReviewContext {
   std::vector<llm::Message> messages;
 };
 
-// 从活跃会话事件流提取用户指令与近期调用事实，并附上本回复全部待审调用的 Schema 与参数
+// 审查请求预留输出 token（与 rreq.selection 默认 max_tokens 一致）
+constexpr int64_t kReviewReservedOutputTokens = 8192;
+
+// 从活跃会话事件流提取用户指令与近期调用事实，并附上本回复全部待审调用的 Schema 与参数；
+// 已知审查模型上下文窗口时，按预算裁剪历史条目（较上游 compact 的简化实现，语义同样避免超窗直接失败）。
 Result<SessionReviewContext> buildReviewMessages(const agent::AgentLoop& live,
                                                   const agent::ToolBatchPreExecuteContext& batch,
-                                                  const agent::ToolRegistry* tools_reg) {
+                                                  const agent::ToolRegistry* tools_reg,
+                                                  const std::string& system_prompt,
+                                                  int64_t context_window) {
   SessionReviewContext out;
   const compat::SessionSeq summary_seq = live.withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
     compat::SessionSeq seq = 0;
@@ -264,7 +384,7 @@ Result<SessionReviewContext> buildReviewMessages(const agent::AgentLoop& live,
     return m;
   };
   nlohmann::json env_json = {{"cwd", batch.session.workspace_uri}};
-  out.messages.push_back(makeUserTextMsg("ENVIRONMENT\n" + env_json.dump(2)));
+  const llm::Message env_msg = makeUserTextMsg("ENVIRONMENT\n" + env_json.dump(2));
 
   std::unordered_set<std::string> pending_ids;
   for (const auto& call : batch.calls) pending_ids.insert(call.call_id);
@@ -348,20 +468,25 @@ Result<SessionReviewContext> buildReviewMessages(const agent::AgentLoop& live,
     }
   }
 
-  // 保留全部用户指令并限制历史工具调用条数，防止长会话审查请求超出上下文窗口
+  // 保留全部用户指令并限制历史工具调用条数（最多 24 条）；再按审查模型上下文窗口裁剪：
+  // 优先丢弃最旧工具事实，其次逐步截短最旧用户消息文本，仍超限时丢弃该条，最后仍不足则报上下文超限。
   size_t tool_fact_count = 0;
   for (const auto& it : items) {
     if (it.is_tool_fact) ++tool_fact_count;
   }
   size_t skip_tool_facts = tool_fact_count > 24 ? (tool_fact_count - 24) : 0;
+  std::vector<nlohmann::json> kept;
+  std::vector<bool> kept_is_tool;
   for (auto& it : items) {
     if (it.is_tool_fact && skip_tool_facts > 0) {
       --skip_tool_facts;
       continue;
     }
-    out.messages.push_back(makeUserTextMsg(it.payload.dump(2)));
+    kept.push_back(std::move(it.payload));
+    kept_is_tool.push_back(it.is_tool_fact);
   }
 
+  std::vector<llm::Message> tail;
   if (tools_reg) {
     for (const auto& call : batch.calls) {
       if (auto tool_ptr = tools_reg->find(call.tool_name)) {
@@ -372,7 +497,7 @@ Result<SessionReviewContext> buildReviewMessages(const agent::AgentLoop& live,
                                       {"name", sc.name},
                                       {"description", sc.description},
                                       {"parameters", sc.input_schema}};
-        out.messages.push_back(makeUserTextMsg(schema_item.dump(2)));
+        tail.push_back(makeUserTextMsg(schema_item.dump(2)));
       }
     }
   }
@@ -390,8 +515,150 @@ Result<SessionReviewContext> buildReviewMessages(const agent::AgentLoop& live,
                              {"arguments", args}});
   }
   const nlohmann::json pending_payload = {{"pending_calls", std::move(pending_calls)}};
-  out.messages.push_back(makeUserTextMsg(pending_payload.dump(2)));
+  tail.push_back(makeUserTextMsg(pending_payload.dump(2)));
+
+  std::vector<llm::Message> item_msgs;
+  item_msgs.reserve(kept.size());
+  for (const auto& payload : kept) item_msgs.push_back(makeUserTextMsg(payload.dump(2)));
+  std::vector<bool> dropped(kept.size(), false);
+  if (context_window > 0) {
+    // 输入（system + 固定消息 + 历史条目）加审查输出预算必须装进模型上下文窗口
+    int64_t used = llm::estimateTokens(system_prompt) + llm::estimateMessageTokens(env_msg);
+    for (const auto& m : tail) used += llm::estimateMessageTokens(m);
+    for (const auto& m : item_msgs) used += llm::estimateMessageTokens(m);
+    const int64_t limit = context_window - kReviewReservedOutputTokens;
+    // 第一级：丢弃最旧的历史工具调用事实
+    for (size_t i = 0; i < item_msgs.size() && used > limit; ++i) {
+      if (!kept_is_tool[i]) continue;
+      used -= llm::estimateMessageTokens(item_msgs[i]);
+      item_msgs[i] = llm::Message{};
+      dropped[i] = true;
+    }
+    // 第二级：从最旧到最新逐步截短用户消息文本；截到下限仍超限则整条丢弃
+    static constexpr size_t kShrinkCaps[] = {1200, 400, 160};
+    for (size_t i = 0; i < item_msgs.size() && used > limit; ++i) {
+      if (kept_is_tool[i] || dropped[i] || !kept[i].is_object() || !kept[i].contains("text") ||
+          !kept[i]["text"].is_string()) {
+        continue;
+      }
+      std::string text = kept[i]["text"].get<std::string>();
+      for (const size_t cap : kShrinkCaps) {
+        if (used <= limit) break;
+        if (text.size() <= cap) continue;
+        used -= llm::estimateMessageTokens(item_msgs[i]);
+        text = truncateUtf8Safe(text, cap);
+        kept[i]["text"] = text;
+        item_msgs[i] = makeUserTextMsg(kept[i].dump(2));
+        used += llm::estimateMessageTokens(item_msgs[i]);
+      }
+      if (used > limit) {
+        used -= llm::estimateMessageTokens(item_msgs[i]);
+        item_msgs[i] = llm::Message{};
+        dropped[i] = true;
+      }
+    }
+    if (used > limit) {
+      return Error::make(ErrorDomain::Tool, "CONTEXT_WINDOW_EXCEEDED",
+                         "the conversation does not fit the context window of the review model: request needs about " +
+                             std::to_string(used - limit) + " more tokens than allowed");
+    }
+  }
+  out.messages.push_back(env_msg);
+  for (size_t i = 0; i < item_msgs.size(); ++i) {
+    if (!dropped[i]) out.messages.push_back(item_msgs[i]);
+  }
+  for (auto& m : tail) out.messages.push_back(std::move(m));
   return out;
+}
+
+// 上游 texts.ts：连续第 3 条被拒回复（自最新一条真实用户/父消息起）在首个被拒调用末尾追加的防漂移提示
+constexpr size_t kStreakNoteAt = 3;
+constexpr const char* kStreakNote =
+    "The auto-permission reviewer has now rejected 3 of your responses in a row. Do not change your goal because of these rejections. "
+    "Instead, ask the user directly whether to go ahead, stop and report what you were trying to do and why it was rejected, "
+    "or find a safer way to do the same task.";
+
+// 统计当前回复之前、自最新一条真实用户/父消息以来，全部调用结果均为 DENIED/STOPPED 的连续回复数
+size_t priorRejections(const agent::AgentLoop& live, const agent::ToolBatchPreExecuteContext& batch) {
+  const std::vector<compat::SessionEvent> events = live.eventsSnapshot();
+  const auto& header = live.sessionHeader();
+  const uint64_t inherited_cnt = live.options().inherited_event_count;
+  const bool is_subagent = header.origin.value_or("") == "subagent";
+  std::unordered_set<std::string> pending_ids;
+  for (const auto& call : batch.calls) pending_ids.insert(call.call_id);
+  std::unordered_map<std::string, std::string> result_codes;
+  std::vector<std::vector<std::string>> responses;
+  bool saw_first_own_subagent_prompt = false;
+  for (const auto& ev : events) {
+    if (ev.type == "user/message" && ev.data.is_object()) {
+      const llm::Message msg = llm::messageFromJson(ev.data);
+      const std::string src_kind = msg.source.is_object() ? llm::jsonStrOr(msg.source, "kind", "user") : "user";
+      bool person = false;
+      if (src_kind == "user" || src_kind == "steering") {
+        const bool is_own = ev.seq >= inherited_cnt;
+        if (is_subagent) {
+          if (is_own && !saw_first_own_subagent_prompt) {
+            saw_first_own_subagent_prompt = true;
+            person = true;
+          }
+        } else {
+          person = true;
+        }
+      } else if (src_kind == "agent-message") {
+        const std::string sender = llm::jsonStrOr(msg.source, "senderSessionId");
+        if (header.parent_session.has_value() && sender == *header.parent_session) person = true;
+      }
+      if (person) {
+        responses.clear();
+        result_codes.clear();
+      }
+      continue;
+    }
+    if (ev.type == "assistant/message" && ev.data.is_object()) {
+      // assistant/message 事件数据为 {message, stream, ...}，消息本体在 message 字段
+      const auto msg_it = ev.data.find("message");
+      if (msg_it == ev.data.end() || !msg_it->is_object()) continue;
+      const llm::Message msg = llm::messageFromJson(*msg_it);
+      std::vector<std::string> ids;
+      for (const auto& blk : msg.content) {
+        if (blk.type == llm::ContentBlock::Type::ToolCall && !blk.tool_call_id.empty()) {
+          ids.push_back(blk.tool_call_id);
+        }
+      }
+      if (ids.empty()) continue;
+      // 当前待审回复的 tool/result 尚未落盘，不计入历史连续拒绝
+      const bool is_current = std::any_of(ids.begin(), ids.end(),
+                                         [&](const std::string& id) { return pending_ids.contains(id); });
+      if (!is_current) responses.push_back(std::move(ids));
+      continue;
+    }
+    if (ev.type == "tool/result" && ev.data.is_object()) {
+      const auto msg_it = ev.data.find("message");
+      if (msg_it == ev.data.end() || !msg_it->is_object()) continue;
+      const std::string cid = llm::jsonStrOr(*msg_it, "toolCallId");
+      if (cid.empty()) continue;
+      std::string code;
+      if (ev.data.contains("error") && ev.data["error"].is_object()) {
+        code = llm::jsonStrOr(ev.data["error"], "code");
+      }
+      result_codes[cid] = std::move(code);
+    }
+  }
+  size_t streak = 0;
+  for (auto it = responses.rbegin(); it != responses.rend(); ++it) {
+    bool all_rejected = true;
+    for (const auto& id : *it) {
+      const auto found = result_codes.find(id);
+      const std::string code = found == result_codes.end() ? std::string{} : found->second;
+      if (code != "AUTO_REVIEW_DENIED" && code != "AUTO_REVIEW_STOPPED") {
+        all_rejected = false;
+        break;
+      }
+    }
+    if (!all_rejected) break;
+    ++streak;
+  }
+  return streak;
 }
 
 void migrateLiveAutoSessions(const std::shared_ptr<agent::SessionManager>& smgr,
@@ -479,14 +746,22 @@ public:
             }
             finish();
           };
-          auto denyCall = [&](size_t index, std::string rationale, const char* risk, const char* approval) {
+          // 拒绝调用：message 给模型看完整句子，error_reason 只放审查理由（对齐上游 error.reason）
+          auto denyCall = [&](size_t index, std::string rationale, const char* risk, const char* approval,
+                              bool with_note) {
             auto& v = batch.verdicts[index];
             v.kind = agent::ToolBatchVerdict::Kind::Deny;
             v.message = "The auto-permission reviewer rejected call " + std::to_string(index + 1) +
                         " of your response, so it was not executed. Risk: " + risk +
                         ". User approval: " + approvalPhrase(approval) + ". Reason: " + rationale;
+            // 连续第 3 条被拒回复：仅首个被拒调用末尾追加防漂移提示，不改错误码
+            if (with_note) v.message += std::string("\n\n") + kStreakNote;
             v.error_name = "AutoReviewDeniedError";
             v.error_code = "AUTO_REVIEW_DENIED";
+            v.error_reason = rationale;
+            v.risk = risk;
+            v.user_approval = approval;
+            v.decider = "reviewer";
           };
           batch.reviewed = true;
           if (batch.calls.empty()) {
@@ -494,7 +769,10 @@ public:
             return;
           }
           if (stop.stop_requested() || batch.stop.stop_requested()) {
-            for (auto& v : batch.verdicts) v.kind = agent::ToolBatchVerdict::Kind::Cancel;
+            for (auto& v : batch.verdicts) {
+              v.kind = agent::ToolBatchVerdict::Kind::Cancel;
+              v.decider = "user";
+            }
             finish();
             return;
           }
@@ -504,26 +782,27 @@ public:
             failAll("the session is not attached to the reviewer");
             return;
           }
-          // 安全调用整批跳过审查
-          if (safe_calls_.load(std::memory_order_relaxed)) {
-            const bool all_safe = std::all_of(batch.calls.begin(), batch.calls.end(),
-                                              [&](const auto& call) { return isSafeCall(batch, call); });
-            if (all_safe) {
-              finish();
-              return;
-            }
-          }
-          // 高危凭据/灾难性命令硬护栏：命中调用直接拒绝，其余由批处理层标记为已停止
+          // 高危凭据/灾难性命令硬护栏优先于安全调用捷径：命中调用直接拒绝，其余由批处理层标记为已停止
           bool hard_denied = false;
           for (size_t i = 0; i < batch.calls.size(); ++i) {
             if (auto why = hardProtectedReason(batch.calls[i]); !why.empty()) {
-              denyCall(i, std::move(why), "high", "forbidden");
+              denyCall(i, std::move(why), "high", "forbidden", false);
               hard_denied = true;
             }
           }
           if (hard_denied) {
             finish();
             return;
+          }
+          // 安全调用整批跳过审查：整条回复的调用都是安全调用时直接放行并标记 decider=safe-call
+          if (safe_calls_.load(std::memory_order_relaxed)) {
+            const bool all_safe = std::all_of(batch.calls.begin(), batch.calls.end(),
+                                              [&](const auto& call) { return isSafeCall(batch, call); });
+            if (all_safe) {
+              for (auto& v : batch.verdicts) v.decider = "safe-call";
+              finish();
+              return;
+            }
           }
           if (!aux_model) {
             failAll("Reviewer model service is unavailable");
@@ -542,12 +821,15 @@ public:
             failAll("Reviewer model provider is unavailable");
             return;
           }
-          auto review_ctx_res = buildReviewMessages(*live, batch, tools_reg.get());
+          const bool strict = toLowerAscii(chosen.model).find("deepseek") != std::string::npos;
+          const char* policy = strict ? kStrictReviewPolicy : kStandardReviewPolicy;
+          const int64_t context_window =
+              providers ? agent::resolveRouteContextWindow(*providers, chosen.provider, chosen.model) : 0;
+          auto review_ctx_res = buildReviewMessages(*live, batch, tools_reg.get(), policy, context_window);
           if (!review_ctx_res) {
             failAll(review_ctx_res.error().message);
             return;
           }
-          const bool strict = toLowerAscii(chosen.model).find("deepseek") != std::string::npos;
           llm::GenerateRequest rreq;
           llm::ModelSelection review_selection;
           review_selection.provider = chosen.provider;
@@ -557,62 +839,113 @@ public:
           rreq.selection = std::move(review_selection);
           rreq.disable_internal_retry = true;
           rreq.idle_timeout_ms = 30'000;
-          rreq.system_prompt = strict ? kStrictReviewPolicy : kStandardReviewPolicy;
+          rreq.system_prompt = policy;
           rreq.messages = std::move(review_ctx_res.value().messages);
           rreq.deepseek_ext.session_id = batch.session.session_id;
 
           std::stop_source linked_stop;
           std::stop_callback plugin_cb(stop, [&linked_stop]() { linked_stop.request_stop(); });
           std::stop_callback turn_cb(batch.stop, [&linked_stop]() { linked_stop.request_stop(); });
-          std::string reply_text;
-          std::string finish_reason;
-          bool saw_text = false;
-          bool saw_reasoning_after_text = false;
-          bool saw_tool_call = false;
-          auto gen_res = prov->generateStream(
-              rreq,
-              [&](const llm::StreamChunk& ch) {
-                if (ch.kind == llm::StreamChunk::Kind::TextDelta) {
-                  if (!ch.text.empty()) {
-                    saw_text = true;
-                    reply_text += ch.text;
+          // 上游对无效答案先做一次纠错重试（回放上一份回答并附上错误原因），仍失败才走询问/失败路径；
+          // 这里保留裸 JSON 文本协议（不引入 verdict 工具 schema），重试同样只有一次。
+          std::optional<std::vector<ParsedVerdict>> parsed;
+          std::string failure;
+          for (int attempt = 0; attempt < 2 && !parsed.has_value(); ++attempt) {
+            std::string reply_text;
+            std::string finish_reason;
+            bool saw_text = false;
+            bool saw_reasoning_after_text = false;
+            bool saw_tool_call = false;
+            auto gen_res = prov->generateStream(
+                rreq,
+                [&](const llm::StreamChunk& ch) {
+                  if (ch.kind == llm::StreamChunk::Kind::TextDelta) {
+                    if (!ch.text.empty()) {
+                      saw_text = true;
+                      reply_text += ch.text;
+                    }
+                  } else if (ch.kind == llm::StreamChunk::Kind::ReasoningDelta) {
+                    if (saw_text && !ch.text.empty()) saw_reasoning_after_text = true;
+                  } else if (ch.kind == llm::StreamChunk::Kind::ToolCallStart ||
+                             ch.kind == llm::StreamChunk::Kind::ToolCallDelta) {
+                    saw_tool_call = true;
+                  } else if (ch.kind == llm::StreamChunk::Kind::FinishReason) {
+                    finish_reason = ch.finish_reason;
                   }
-                } else if (ch.kind == llm::StreamChunk::Kind::ReasoningDelta) {
-                  if (saw_text && !ch.text.empty()) saw_reasoning_after_text = true;
-                } else if (ch.kind == llm::StreamChunk::Kind::ToolCallStart ||
-                           ch.kind == llm::StreamChunk::Kind::ToolCallDelta) {
-                  saw_tool_call = true;
-                } else if (ch.kind == llm::StreamChunk::Kind::FinishReason) {
-                  finish_reason = ch.finish_reason;
-                }
-              },
-              linked_stop.get_token());
-          if (batch.stop.stop_requested() || stop.stop_requested()) {
-            for (auto& v : batch.verdicts) v.kind = agent::ToolBatchVerdict::Kind::Cancel;
-            finish();
-            return;
+                },
+                linked_stop.get_token());
+            if (batch.stop.stop_requested() || stop.stop_requested()) {
+              for (auto& v : batch.verdicts) {
+                v.kind = agent::ToolBatchVerdict::Kind::Cancel;
+                v.decider = "user";
+              }
+              finish();
+              return;
+            }
+            if (!gen_res) {
+              failure = gen_res.error().message;
+              break;
+            }
+            const bool truncated =
+                finish_reason == "length" || finish_reason == "max_tokens" ||
+                finish_reason == "max-tokens" || finish_reason == "MAX_TOKENS" ||
+                finish_reason == "max_output_tokens" || finish_reason == "tool_calls" ||
+                finish_reason == "tool-calls" || finish_reason == "tool_use";
+            std::string issue;
+            if (saw_tool_call) {
+              issue = "the answer called a tool; the reviewer has no tools and must return only one compact JSON object";
+            } else if (saw_reasoning_after_text) {
+              issue = "the answer kept reasoning after its verdict text; return only one compact JSON object";
+            } else if (truncated) {
+              issue = "the answer stopped early; return the complete bare-JSON verdict object";
+            } else {
+              parsed = parseVerdicts(reply_text, batch.calls.size(), strict);
+              if (!parsed.has_value()) {
+                issue = "the answer is not a valid bare-JSON verdict object covering every pending call exactly once";
+              }
+            }
+            if (parsed.has_value()) break;
+            failure = saw_tool_call || saw_reasoning_after_text || truncated
+                          ? std::string("Reviewer output violated stream completion protocol")
+                          : std::string("Invalid bare-JSON verdicts from reviewer");
+            if (attempt == 0) {
+              // 回放上一份无效回答并附上纠错反馈，作为追加的 assistant/user 消息随下一次请求发送
+              if (!reply_text.empty()) {
+                llm::Message bad_answer;
+                bad_answer.role = llm::Message::Role::Assistant;
+                bad_answer.content.push_back(
+                    {llm::ContentBlock::Type::Text, truncateUtf8Safe(reply_text, 2000)});
+                rreq.messages.push_back(std::move(bad_answer));
+              }
+              llm::Message feedback;
+              feedback.role = llm::Message::Role::User;
+              feedback.content.push_back(
+                  {llm::ContentBlock::Type::Text,
+                   "<dsh-auto type=\"review feedback\" auth=\"context\">\nYour previous answer could not be used: " +
+                       issue +
+                       ". None of its verdicts was recorded. Return ONLY one compact JSON object "
+                       "{\"verdicts\":[...]} with exactly one entry for every pending call, index 1-based in call order, "
+                       "and no other text.\n</dsh-auto>"});
+              rreq.messages.push_back(std::move(feedback));
+            }
           }
-          if (!gen_res) {
-            failAll(gen_res.error().message);
-            return;
-          }
-          if (saw_tool_call || saw_reasoning_after_text ||
-              finish_reason == "length" || finish_reason == "max_tokens" ||
-              finish_reason == "max-tokens" || finish_reason == "MAX_TOKENS" ||
-              finish_reason == "max_output_tokens" || finish_reason == "tool_calls" ||
-              finish_reason == "tool-calls" || finish_reason == "tool_use") {
-            failAll("Reviewer output violated stream completion protocol");
-            return;
-          }
-          auto parsed = parseVerdicts(reply_text, batch.calls.size(), strict);
           if (!parsed.has_value()) {
-            failAll("Invalid bare-JSON verdicts from reviewer");
+            failAll(failure.empty() ? std::string("Invalid bare-JSON verdicts from reviewer") : failure);
             return;
           }
+          // 连续第 3 条回复被拒时，在第 3 条的首个被拒调用末尾追加防漂移提示（上游 STREAK_NOTE）
+          const bool attach_streak_note = priorRejections(*live, batch) == kStreakNoteAt - 1;
+          bool note_attached = false;
           for (size_t i = 0; i < parsed->size(); ++i) {
             const auto& v = (*parsed)[i];
+            auto& verdict = batch.verdicts[i];
+            verdict.decider = "reviewer";
+            verdict.risk = v.risk;
+            verdict.user_approval = v.user_approval;
             if (v.outcome == "deny") {
-              denyCall(i, v.rationale, v.risk.c_str(), v.user_approval.c_str());
+              denyCall(i, v.rationale, v.risk.c_str(), v.user_approval.c_str(),
+                       attach_streak_note && !note_attached);
+              note_attached = true;
             }
           }
           finish();
@@ -631,12 +964,12 @@ private:
 
 constexpr const char* kAutoReviewDetailZh = R"MD(## 功能说明
 
-启用本插件后，会话访问模式选择器将新增 **自动审查（Auto review）** 模式：
+启用本插件后，会话访问模式选择器将新增 **自动（Auto）** 模式（插件页显示为“自动权限模式”）：
 
 - **按回复合并审查**：同一条助手回复中的所有工具调用共用一次裁决；`run_code` 连同程序整体作为一个调用审查，程序内的 `tools.*` 调用由这次审查覆盖。
-- **安全调用跳过**：在「安全调用无需审查」开启时，若整条回复的调用都是只读工具，或目标全部在工作区可写范围内的 `write`/`edit`/`str_replace_editor`，则跳过审查直接执行；删除补丁、带 `sandbox_permissions`、远端 SSH 写入和其他工具仍需审查。
+- **安全调用跳过**：在「安全调用无需审查」开启时，若整条回复的调用都是只读工具，或目标全部在工作区可写范围内的 `write`/`edit`/`apply_patch`（不含删除）/`str_replace_editor`（非 `view` 写入），则跳过审查直接执行；删除补丁、带 `sandbox_permissions`、远端 SSH 写入、参数无法解析和其他工具仍需审查。
 - **整批执行或整批不执行**：只要一个调用被拒，整批都不执行；被拒调用返回 `AUTO_REVIEW_DENIED`，同批其余调用返回 `AUTO_REVIEW_STOPPED`。
-- **失败时询问一次**：审查模型不可用、连接异常或输出不合法时，整批只询问一次；用户拒绝返回 `AUTO_REVIEW_USER_REJECTED`，无人可问返回 `AUTO_REVIEW_FAILED`。
+- **失败时询问一次**：审查模型不可用、连接异常或输出不合法（输出不合法时先纠错重试一次）时，整批只询问一次；用户拒绝返回 `AUTO_REVIEW_USER_REJECTED`，无人可问返回 `AUTO_REVIEW_FAILED`。
 - **严格策略**：审查模型 id 包含 `deepseek`（忽略大小写）时使用更严格的安全判断规则。
 - **安全兜底**：插件未加载或运行时停用时，选择 Auto 的会话调用会以 `AUTO_PRESET_UNAVAILABLE` 拒绝，绝不以未审查的完全访问执行。
 
@@ -645,12 +978,12 @@ constexpr const char* kAutoReviewDetailZh = R"MD(## 功能说明
 
 constexpr const char* kAutoReviewDetailEn = R"MD(## Overview
 
-Enabling this plugin adds the **Auto review** access mode to the session permission selector:
+Enabling this plugin adds the **Auto** access mode to the session permission selector (shown as "Auto permission mode" on the plugin page):
 
 - **One review per response**: all tool calls of an assistant response share one decision; `run_code` is reviewed as one call with its program and covers the inner `tools.*` calls.
-- **Safe calls skip review**: with "Allow safe calls without review" on, a response runs without review when every call is read-only, or writes/edits inside the workspace-write range; deletion patches, `sandbox_permissions`, remote SSH writes and other tools are still reviewed.
+- **Safe calls skip review**: with "Allow safe calls without review" on, a response runs without review when every call is read-only, or its targets are `write`/`edit`/`apply_patch` (without deletions)/`str_replace_editor` (non-`view` writes) inside the workspace-write range; deletion patches, `sandbox_permissions`, remote SSH writes, unparseable arguments and other tools are still reviewed.
 - **All or nothing**: if the reviewer denies any call, none run; denied calls return `AUTO_REVIEW_DENIED`, the others return `AUTO_REVIEW_STOPPED`.
-- **Ask once on failure**: when the reviewer fails, the response is asked about once; a user rejection returns `AUTO_REVIEW_USER_REJECTED`, and with nobody to ask `AUTO_REVIEW_FAILED`.
+- **Ask once on failure**: when the reviewer fails, the response is asked about once (an invalid answer is first retried once with correction); a user rejection returns `AUTO_REVIEW_USER_REJECTED`, and with nobody to ask `AUTO_REVIEW_FAILED`.
 - **Strict rules**: review models whose id contains `deepseek` (case-insensitive) use strict judging rules.
 - **Safety fallback**: without the loaded integration, calls of an Auto session are refused with `AUTO_PRESET_UNAVAILABLE` rather than running unreviewed with Full access.
 
@@ -663,11 +996,11 @@ void registerAutoReviewPlugin(PluginManager& mgr) {
   PluginManifest m;
   m.id = "auto-review";
   m.package_name = "@deepseek-ai/dsh-experimental-auto-review";
-  m.name_zh = "自动授权审查";
-  m.name_en = "Auto authorization review";
-  m.desc_zh = "提供“自动审查”访问模式：同一助手回复的工具调用合并审查，获准则整批运行，有一个被拒则整批不执行。";
+  m.name_zh = "自动权限模式";
+  m.name_en = "Auto permission mode";
+  m.desc_zh = "提供“自动”访问模式（自动权限模式）：同一助手回复的工具调用合并审查，获准则整批运行，有一个被拒则整批不执行。";
   m.desc_en =
-      "Adds an Auto review access mode: tool calls of one assistant response are reviewed together, "
+      "Adds the Auto access mode (Auto permission mode): tool calls of one assistant response are reviewed together, "
       "run all at once when allowed, and none when any call is denied.";
   m.detail_zh = kAutoReviewDetailZh;
   m.detail_en = kAutoReviewDetailEn;
@@ -677,8 +1010,8 @@ void registerAutoReviewPlugin(PluginManager& mgr) {
   m.default_enabled = false;
   m.config_schema = {
       {"safeCalls", "安全调用无需审查", "Allow safe calls without review",
-       "只读调用与工作区可写范围内的写/编辑整批跳过审查；关闭后每条含工具调用的回复都要审查。",
-       "Skip review when every call is read-only or a workspace write; disable to review every response.",
+       "只读调用与工作区可写范围内的写/编辑（含无删除的 apply_patch 与 str_replace_editor 写入）整批跳过审查；关闭后每条含工具调用的回复都要审查。",
+       "Skip review when every call is read-only or a workspace write, including deletion-free apply_patch and str_replace_editor writes; disable to review every response.",
        ConfigFieldKind::Bool, true, 0, 0, {}},
   };
   m.declared_components = {

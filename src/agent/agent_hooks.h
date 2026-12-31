@@ -93,6 +93,10 @@ struct ToolBatchVerdict {
   std::string error_name;  // tool/result.error.name
   std::string error_code;  // tool/result.error.code
   std::string failure;     // Failed 时的技术原因（由批处理层整批询问用户一次）
+  std::string error_reason;   // tool/result.error.reason：Denied 为 rationale、Stopped 为被拒调用理由列表、Failed/UserRejected 为 failure
+  std::string risk;           // 审查模型给出的风险等级（low/medium/high）；未经审查的调用为空
+  std::string user_approval;  // 与用户指令的关系（direct/indirect/forbidden/none）
+  std::string decider;        // 谁裁决了该调用：reviewer/safe-call/user/nobody（工具行盾牌读取）
 };
 
 struct ToolBatchPreExecuteContext {
