@@ -1,6 +1,6 @@
 # 统一测试目标注册辅助：按模块子目录组织源码，并为 CTest 自动打上领域标签（支持 `ctest -L <label>` 精准筛选）
 function(dsh_add_test)
-  cmake_parse_arguments(ARG "" "TARGET;TEST_NAME" "SOURCES;LIBS;LABELS;DEPENDS" ${ARGN})
+  cmake_parse_arguments(ARG "NO_CTEST" "TARGET;TEST_NAME" "SOURCES;LIBS;LABELS;DEPENDS" ${ARGN})
   if (NOT ARG_TEST_NAME)
     set(ARG_TEST_NAME "${ARG_TARGET}")
   endif()
@@ -12,9 +12,12 @@ function(dsh_add_test)
     add_dependencies(${ARG_TARGET} ${ARG_DEPENDS})
   endif()
 
-  add_test(NAME ${ARG_TEST_NAME} COMMAND ${ARG_TARGET})
-  if (ARG_LABELS)
-    set_tests_properties(${ARG_TEST_NAME} PROPERTIES LABELS "${ARG_LABELS}")
+  # NO_CTEST 的目标只构建可执行文件供手动运行，不纳入 CTest（如会操作真实桌面窗口的 CUA 测试）
+  if (NOT ARG_NO_CTEST)
+    add_test(NAME ${ARG_TEST_NAME} COMMAND ${ARG_TARGET})
+    if (ARG_LABELS)
+      set_tests_properties(${ARG_TEST_NAME} PROPERTIES LABELS "${ARG_LABELS}")
+    endif()
   endif()
 endfunction()
 
@@ -198,6 +201,7 @@ if (DSH_BUILD_DESKTOP)
       SOURCES plugin/cua_consent_state_tests.cpp
       LIBS dsh::plugin_desktop dsh::plugin dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
       LABELS plugin cua upgrade
+      NO_CTEST
     )
 
     dsh_add_test(
@@ -205,6 +209,7 @@ if (DSH_BUILD_DESKTOP)
       SOURCES plugin/cua_tests.cpp
       LIBS dsh::plugin_desktop dsh::plugin dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
       LABELS plugin cua
+      NO_CTEST
     )
 
     dsh_add_test(
@@ -212,6 +217,7 @@ if (DSH_BUILD_DESKTOP)
       SOURCES plugin/cua_ptc_bridge_tests.cpp
       LIBS dsh::ui_model dsh::plugin_desktop dsh::plugin dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
       LABELS plugin cua ptc
+      NO_CTEST
     )
   endif()
 endif()
