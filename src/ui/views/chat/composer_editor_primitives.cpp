@@ -224,9 +224,9 @@ void renderPlanModeActivePill(const std::shared_ptr<AppController>& ctrl,
         el::Placement::AboveCenter,
         [&]() {
           const el::Color pill_bg =
-              plan_hover.get() ? pal.bg_preview_badge.mix(pal.accent, 0.10f) : pal.bg_preview_badge;
+              plan_hover.get() ? pal.bg_preview_badge.mix(pal.accent, 0.06f) : pal.bg_preview_badge;
           el::ui::Row(
-              el::Mod().fixedHeight(28.f).background(pill_bg).radius(8.f).padding(8.f, 0.f).gapSize(4.f)
+              el::Mod().fixedHeight(28.f).background(pill_bg).radius(6.f).padding(8.f, 0.f).gapSize(4.f)
                   .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
               [on_exit = std::move(on_exit), plan_hover](el::Event& ev) mutable {
                 if (ev.type == el::EventType::PointerEnter) { plan_hover.set(true); return false; }
@@ -240,7 +240,7 @@ void renderPlanModeActivePill(const std::shared_ptr<AppController>& ctrl,
               },
               [&]() {
                 renderDshIcon(plan_hover.get() ? DshIcon::CloseCircle : DshIcon::PlanOutline,
-                              14.f, pal.text_preview_badge);
+                              14.f, pal.accent);
                 emitPrimText(ctrl->tr(L"Plan", L"Plan"), 13.f, el::Tk::kColorPrimary, 500);
               });
         },
@@ -719,7 +719,7 @@ void renderComposerMentionEditor(const std::shared_ptr<AppController>& ctrl,
 
     el::ui::ContextMenu(
         cm,
-        [&]() { el::ui::Mention(mp, el::Mod().fillMaxWidth().padding(4.f, 0.f, 4.f, 0.f)); },
+        [&]() { el::ui::Mention(mp, el::Mod().fillMaxWidth()); },
         el::Mod().fillMaxWidth());
   });
 }

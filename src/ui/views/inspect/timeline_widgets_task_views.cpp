@@ -32,7 +32,10 @@ void renderTimelineTaskDock(IUiHostBridge& bridge,
     auto remove_failed = el::ui::UseState(false);
 
     auto vis = std::make_shared<DockBarSurfaceVisual>();
-    vis->bg = pal.bg_elevated;
+    const el::TokenId surface_tok = el::Theme::current().find("menu.surface.fill");
+    const el::TokenId blur_tok = el::Theme::current().find("menu.backdrop.blur");
+    vis->bg = (surface_tok != el::kInvalidToken) ? el::Tok::color(surface_tok) : pal.bg_elevated;
+    vis->blur_sigma = (blur_tok != el::kInvalidToken) ? el::Tok::number(blur_tok) : 16.f;
     vis->hover_bg = pal.bg_hover;
     vis->active_bg = pal.bg_active;
     vis->border = pal.border_l1;
@@ -50,7 +53,7 @@ void renderTimelineTaskDock(IUiHostBridge& bridge,
       openTimelineTreeOrTask(bridge, sid, tid, {}, true);
     });
 
-    // 左右微缩进 12px 的 36px 单行胶囊条（标题 + 8px 分段进度条 + 百分比 + 180° 旋转切换按钮）
+    // 左右微缩进 12px 的 36px 单行胶囊条（标题 + 分段进度条 + 百分比 + 打开任务树圆形按钮）
     el::ui::Box(el::Mod().fillMaxWidth().padding(12.f, 0.f), [&]() {
       el::Emit(
           spec,
@@ -80,21 +83,27 @@ void renderTimelineTaskDock(IUiHostBridge& bridge,
                                   : (en ? L"Open task tree" : L"打开任务树"),
                 el::Placement::AboveEnd,
                 [&]() {
-                  auto arrow_vis = std::make_shared<RotatingArrowVisual>();
-                  arrow_vis->angle_deg = 0.f;
-                  arrow_vis->color = pal.text_secondary;
-                  el::EmitSpec as;
-                  as.kind = el::ComponentKind::Box;
-                  as.hitTestable = false;
-                  as.transition.mask = el::kTransTransform;
-                  as.transition.durationMs = 180;
-                  as.transition.curve = el::Easing::EaseOut;
-                  as.visual = arrow_vis;
-                  as.draw = drawRotatingOpenArrow;
-                  el::ui::Box(
-                      el::Mod().fixedWidth(28.f).fixedHeight(28.f).radius(14.f)
-                          .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                  renderHoverSurface(
+                      el::LayoutKind::Row,
+                      el::Mod().fixedWidth(28.f).fixedHeight(28.f).alignItems(el::Align::Center)
+                          .justifyContent(el::Justify::Center).cursorShape(el::CursorShape::Hand),
+                      el::Color(0u), el::Color(0u), 999.f, el::Color(0u), 0.f,
+                      el::ui::makeActivatableHandler([&bridge, sid, tid = tree->id]() {
+                        openTimelineTreeOrTask(bridge, sid, tid, {}, true);
+                      }),
                       [&]() {
+                        // 右上箭头线性图标（16px），任务树展开时旋转 180° 变为收起方向
+                        auto arrow_vis = std::make_shared<RotatingArrowVisual>();
+                        arrow_vis->angle_deg = 0.f;
+                        arrow_vis->color = pal.text_secondary;
+                        el::EmitSpec as;
+                        as.kind = el::ComponentKind::Box;
+                        as.hitTestable = false;
+                        as.transition.mask = el::kTransTransform;
+                        as.transition.durationMs = 180;
+                        as.transition.curve = el::Easing::EaseOut;
+                        as.visual = arrow_vis;
+                        as.draw = drawRotatingOpenArrow;
                         el::Emit(as,
                                  el::Mod()
                                      .fixedWidth(16.f)
@@ -102,7 +111,8 @@ void renderTimelineTaskDock(IUiHostBridge& bridge,
                                      .rotate(showing_this_tree ? 180.f : 0.f)
                                      .transformOrigin(0.5f, 0.5f),
                                  [&]() {});
-                      });
+                      },
+                      el::Color(0u), true, false);
                 }, {}, 500);
 
             if (is_draft) {
@@ -143,9 +153,9 @@ void renderTimelineTaskDock(IUiHostBridge& bridge,
                     el::LayoutKind::Row,
                     el::Mod().fixedWidth(28.f).fixedHeight(28.f).alignItems(el::Align::Center)
                         .justifyContent(el::Justify::Center).cursorShape(el::CursorShape::Hand),
-                    el::Color(0u), pal.bg_hover, 14.f, el::Color(0u), 0.f,
+                    el::Color(0u), pal.bg_hover, 999.f, el::Color(0u), 0.f,
                     std::move(rm_ev),
-                    [&]() { renderVecIcon(L"close", 13.f, pal.text_secondary); });
+                    [&]() { renderVecIcon(L"close", 16.f, pal.text_secondary); });
               }, {}, 300);
             }
           });

@@ -40,10 +40,9 @@ void renderComposerAddMenu(const std::shared_ptr<AppController>& ctrl,
         ctrl->tr(L"调用指令", L"Commands"),
         el::Placement::AboveCenter,
         [&]() {
-          const el::Color rest_bg =
-              is_open ? (dark ? el::Color(0xFF424347u) : el::Color(0xFFEBEFF4u))
-                      : (dark ? el::Color(0xFF353638u) : el::Color(0xFFF5F6F7u));
-          const el::Color hover_bg = dark ? el::Color(0xFF424347u) : el::Color(0xFFEBEFF4u);
+          // 加号按钮：specific-selector 底，打开/悬停切到交互悬停面
+          const el::Color rest_bg = is_open ? pal.bg_hover : pal.bg_module_platform;
+          const el::Color hover_bg = dark ? pal.bg_hover : pal.bg_elevated_btn_hover;
           renderHoverSurface(
               el::LayoutKind::Row,
               el::Mod().fixedWidth(32.f).fixedHeight(32.f)

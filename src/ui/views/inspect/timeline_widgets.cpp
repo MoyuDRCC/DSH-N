@@ -391,7 +391,9 @@ void renderTimelineProgressBar(const TimelineNodeMeasure& measure,
       }
 
       const float rad = r.h * 0.5f;
-      cv.fillRoundRect(r, rad, pal.bg_subtle);
+      // 轨道槽：bg-layer-1 填充 + 外部 0.5px border-l1 发丝线
+      cv.fillRoundRect(r, rad, pal.bg_surface);
+      cv.strokeRoundRect(r, rad, pal.border_l1, 0.5f);
       cv.pushRoundRectClip(r, rad);
 
       if (!segmented) {

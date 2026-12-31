@@ -14,12 +14,12 @@ namespace dsh::ui {
 
 namespace {
 
-// 会话面板浮层/停靠表面绘制（r16 + 无硬边框 + 柔和阴影 + 极细 0.5px l1 轮廓）
+// 会话面板浮层/停靠表面绘制（radius 12 + elevation-panel 双层柔和阴影 + 0.5px l4 发丝线）
 struct SessionPanelSurfaceVisual : el::VisualBase {
   el::Color bg;
-  float radius = 16.f;
+  el::Color hairline;
+  float radius = 12.f;
   bool prominent = false;
-  bool dark = false;
 };
 
 void drawSessionPanelSurface(const void* vp, el::Canvas& cv) {
@@ -27,16 +27,14 @@ void drawSessionPanelSurface(const void* vp, el::Canvas& cv) {
   const el::Color black(0xFF000000u);
   const bool opaque = (v.bg.a() == 255);
   if (v.prominent) {
-    cv.drawShadow(v.bounds, v.radius, 24.f, 0.f, 8.f, black.withAlpha(v.dark ? 0.36f : 0.14f), opaque);
-    cv.drawShadow(v.bounds, v.radius, 6.f, 0.f, 2.f, black.withAlpha(v.dark ? 0.14f : 0.05f), opaque);
+    cv.drawShadow(v.bounds, v.radius, 8.f, 0.f, 3.f, black.withAlpha(0.04f), opaque);
+    cv.drawShadow(v.bounds, v.radius, 20.f, 0.f, 0.f, black.withAlpha(0.05f), opaque);
   } else {
-    cv.drawShadow(v.bounds, v.radius, 12.f, 0.f, 2.f, black.withAlpha(v.dark ? 0.24f : 0.06f), opaque);
-    cv.drawShadow(v.bounds, v.radius, 3.f, 0.f, 1.f, black.withAlpha(v.dark ? 0.10f : 0.03f), opaque);
+    cv.drawShadow(v.bounds, v.radius, 8.f, 0.f, 3.f, black.withAlpha(0.03f), opaque);
+    cv.drawShadow(v.bounds, v.radius, 16.f, 0.f, 0.f, black.withAlpha(0.02f), opaque);
   }
   cv.fillRoundRect(v.bounds, v.radius, v.bg);
-  const el::Color rim = v.dark ? el::Color(0xFFFFFFFFu).withAlpha(0.06f)
-                               : el::Color(0xFF000000u).withAlpha(0.04f);
-  cv.strokeRoundRect(v.bounds, v.radius, rim, 0.5f);
+  cv.strokeRoundRect(v.bounds, v.radius, v.hairline, 0.5f);
 }
 
 // 40px 正文间距 + 8px 右边距 + 300px 面板最小宽 = 348px；
@@ -187,9 +185,9 @@ void emitSessionPanelCard(const std::shared_ptr<AppController>& ctrl,
                           bool esc_closes) {
   auto vis = std::make_shared<SessionPanelSurfaceVisual>();
   vis->bg = pal.bg_surface;
-  vis->radius = 16.f;
+  vis->hairline = pal.border_l4;
+  vis->radius = 12.f;
   vis->prominent = prominent;
-  vis->dark = ctrl->isDarkTheme();
   el::EmitSpec spec;
   spec.kind = el::ComponentKind::Box;
   spec.layout = el::LayoutKind::Column;

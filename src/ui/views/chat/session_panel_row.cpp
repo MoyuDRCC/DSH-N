@@ -435,6 +435,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                   };
                   const el::NodeRef section_node = el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), std::move(section_drag_event), [&]() {
                     auto head_hover = el::ui::UseState(false);
+                    auto head_focus = el::ui::UseState(false);
                     // 分栏标题 + 悬停排序控件 + 计数
                     auto toggleSection = [collapsed_sections, sid = sec.id]() mutable {
                       auto next = collapsed_sections.peek();
@@ -443,18 +444,81 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                       collapsed_sections.set(std::move(next));
                     };
                     auto activateSection = el::ui::makeActivatableHandler(std::move(toggleSection));
+                    auto head_events = [head_hover, head_focus, activateSection = std::move(activateSection)](el::Event& ev) mutable {
+                      if (ev.type == el::EventType::PointerEnter) { head_hover.set(true); return false; }
+                      if (ev.type == el::EventType::PointerLeave) { head_hover.set(false); return false; }
+                      if (ev.type == el::EventType::FocusIn) { head_focus.set(true); return false; }
+                      if (ev.type == el::EventType::FocusOut) { head_focus.set(false); return false; }
+                      return activateSection(ev);
+                    };
                     renderHoverSurface(
                         el::LayoutKind::Row,
-                        el::Mod().fillMaxWidth().fixedHeight(24.f).padding(6.f, 0.f).gapSize(4.f)
+                        el::Mod().fillMaxWidth().fixedHeight(24.f).padding(6.f, 0.f).gapSize(6.f)
                             .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
                         el::Color(0u), pal.bg_hover.withAlpha(0.65f), 6.f, el::Color(0u), 0.f,
-                        [head_hover, activateSection = std::move(activateSection)](el::Event& ev) mutable {
-                          if (ev.type == el::EventType::PointerEnter) { head_hover.set(true); return false; }
-                          if (ev.type == el::EventType::PointerLeave) { head_hover.set(false); return false; }
-                          return activateSection(ev);
-                        },
+                        std::move(head_events),
                         [&]() {
-                          // 悬停时标题左侧显示拖动手柄：上下拖动超过阈值即与相邻分栏交换（左右箭头仍作键盘可达的备用入口）
+                          el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
+                          hf.size = 12.f;
+                          hf.lineHeight = 18.f;
+                          hf.weight = 500;
+                          el::ui::TextProps htp{sec.label, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                          htp.fontSpec = &hf;
+                          htp.maxLines = 1;
+                          htp.ellipsis = true;
+                          el::ui::Text(htp);
+                          // 活动分栏标题旁只展示总项数徽标（items.length），不显示 active/total 或自造摘要
+                          if (sec.activity && !sec.rows.empty()) {
+                            const std::wstring cnt = std::to_wstring(sec.rows.size());
+                            el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
+                            cf.size = 11.f;
+                            cf.lineHeight = 16.f;
+                            cf.weight = 500;
+                            cf.tabularNums = true;
+                            el::ui::Box(el::Mod().fixedHeight(16.f).minSize(16.f, 16.f).padding(5.f, 0.f).radius(999.f)
+                                             .background(pal.bg_hover).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                                         [&]() {
+                                           el::ui::TextProps ctp{cnt, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                                           ctp.fontSpec = &cf;
+                                           el::ui::Text(ctp);
+                                         });
+                          }
+                          // 折叠箭头仅在标题行悬停/聚焦或已折叠时显示，指向下一状态
+                          el::ui::Box(el::Mod().fixedWidth(16.f).fixedHeight(18.f)
+                                          .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                                      [&]() {
+                                        if (sec_collapsed || head_hover.get() || head_focus.get()) {
+                                          renderDshIcon(sec_collapsed ? DshIcon::ChevronRight : DshIcon::ChevronDown,
+                                                        14.f, pal.text_tertiary);
+                                        }
+                                      });
+                          el::ui::Box(el::Mod().growWeight(1.f));
+                          el::ui::Key(0x5EC0A001ULL, [&]() {
+                            if (movable && head_hover.get() && ordered_ids.size() - first_movable_idx > 1) {
+                              auto moveSec = [ctrl, ordered_ids, sec_idx](int delta) {
+                                const int tgt = static_cast<int>(sec_idx) + delta;
+                                if (tgt < 0 || static_cast<size_t>(tgt) >= ordered_ids.size()) return;
+                                auto next_ids = ordered_ids;
+                                std::swap(next_ids[sec_idx], next_ids[static_cast<size_t>(tgt)]);
+                                ctrl->setSessionPanelSectionOrder(std::move(next_ids));
+                              };
+                              el::ui::Key(0x5EC0A010ULL, [&]() {
+                                if (sec_idx > first_movable_idx) {
+                                  renderRowInlineIconBtn(18.f, DshIcon::ChevronUp, 11.f,
+                                                         pal.text_muted, pal.text_primary,
+                                                         [moveSec]() { moveSec(-1); });
+                                }
+                              });
+                              el::ui::Key(0x5EC0A011ULL, [&]() {
+                                if (sec_idx + 1 < ordered_ids.size()) {
+                                  renderRowInlineIconBtn(18.f, DshIcon::ChevronDown, 11.f,
+                                                         pal.text_muted, pal.text_primary,
+                                                         [moveSec]() { moveSec(1); });
+                                }
+                              });
+                            }
+                          });
+                          // 悬停时标题行右端显示拖动手柄：上下拖动超过阈值即与相邻分栏交换（左右箭头仍作键盘可达的备用入口）
                           if (movable && head_hover.get() && ordered_ids.size() - first_movable_idx > 1) {
                             el::ui::Key(0x5EC0A020ULL, [&]() {
                               renderHoverSurface(
@@ -502,63 +566,6 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                   [&]() { renderDshIcon(DshIcon::DragHandle, 12.f, pal.text_tertiary); });
                             });
                           }
-                          el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
-                          hf.size = 12.f;
-                          hf.lineHeight = 18.f;
-                          hf.weight = 500;
-                          el::ui::TextProps htp{sec.label, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
-                          htp.fontSpec = &hf;
-                          el::ui::Text(htp, el::Mod().growWeight(1.f));
-
-                          el::ui::Key(0x5EC0A001ULL, [&]() {
-                            if (movable && head_hover.get() && ordered_ids.size() - first_movable_idx > 1) {
-                              auto moveSec = [ctrl, ordered_ids, sec_idx](int delta) {
-                                const int tgt = static_cast<int>(sec_idx) + delta;
-                                if (tgt < 0 || static_cast<size_t>(tgt) >= ordered_ids.size()) return;
-                                auto next_ids = ordered_ids;
-                                std::swap(next_ids[sec_idx], next_ids[static_cast<size_t>(tgt)]);
-                                ctrl->setSessionPanelSectionOrder(std::move(next_ids));
-                              };
-                              el::ui::Key(0x5EC0A010ULL, [&]() {
-                                if (sec_idx > first_movable_idx) {
-                                  renderRowInlineIconBtn(18.f, DshIcon::ChevronUp, 11.f,
-                                                         pal.text_muted, pal.text_primary,
-                                                         [moveSec]() { moveSec(-1); });
-                                }
-                              });
-                              el::ui::Key(0x5EC0A011ULL, [&]() {
-                                if (sec_idx + 1 < ordered_ids.size()) {
-                                  renderRowInlineIconBtn(18.f, DshIcon::ChevronDown, 11.f,
-                                                         pal.text_muted, pal.text_primary,
-                                                         [moveSec]() { moveSec(1); });
-                                }
-                              });
-                            }
-                          });
-
-                          // 活动分栏标题旁只展示总项数徽标（items.length），不显示 active/total 或自造摘要
-                          if (sec.activity && !sec.rows.empty()) {
-                            const std::wstring cnt = std::to_wstring(sec.rows.size());
-                            el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
-                            cf.size = 11.f;
-                            cf.lineHeight = 16.f;
-                            cf.weight = 500;
-                            cf.tabularNums = true;
-                            el::ui::Box(el::Mod().fixedHeight(16.f).minSize(16.f, 16.f).padding(5.f, 0.f).radius(8.f)
-                                             .background(pal.bg_hover).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
-                                         [&]() {
-                                           el::ui::TextProps ctp{cnt, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
-                                           ctp.fontSpec = &cf;
-                                           el::ui::Text(ctp);
-                                         });
-                          }
-                          // 标题折叠箭头常显，指向下一状态
-                          el::ui::Box(el::Mod().fixedWidth(16.f).fixedHeight(18.f)
-                                          .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
-                                      [&]() {
-                                        renderDshIcon(sec_collapsed ? DshIcon::ChevronRight : DshIcon::ChevronDown,
-                                                      14.f, pal.text_tertiary);
-                                      });
                         }, el::Color(0u), true);
 
                     const bool is_jobs_sec = (sec.id == "background-jobs");
@@ -682,7 +689,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                           .gapSize(8.f)
                                           .alignItems(el::Align::Center)
                                           .cursorShape(interactive_row ? el::CursorShape::Hand : el::CursorShape::Arrow),
-                                      el::Color(0u), interactive_row ? pal.bg_hover : el::Color(0u), 8.f,
+                                      el::Color(0u), interactive_row ? pal.bg_hover : el::Color(0u), 6.f,
                                       el::Color(0u), 0.f,
                                       row_events,
                                       [&]() {
@@ -1000,7 +1007,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                           el::LayoutKind::Row,
                           el::Mod().fillMaxWidth().fixedHeight(28.f).padding(6.f, 0.f).gapSize(8.f)
                               .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-                          el::Color(0u), pal.bg_hover, 8.f, el::Color(0u), 0.f,
+                          el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
                           [expanded_folds, sid = sec.id](el::Event& ev) {
                             if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
                             auto next = expanded_folds.peek();
@@ -1015,7 +1022,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                     .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
                                 [&]() {
                                   renderDshIcon(is_exp ? DshIcon::ChevronUp : DshIcon::ChevronDown,
-                                                13.f, pal.text_tertiary);
+                                                14.f, pal.text_tertiary);
                                 });
                             el::FontSpec ff = el::Tok::font(el::Tk::kFontBase);
                             ff.size = 12.f;

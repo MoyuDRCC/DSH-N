@@ -131,22 +131,28 @@ struct DockBarSurfaceVisual : el::VisualBase {
   el::Color active_bg;
   el::Color border;
   el::Color shadow;
+  float blur_sigma = 0.f;
   bool suppress_highlight = false;
 };
 
+// 菜单面毛玻璃胶囊条：面板投影 + 菜单面等效背景 + 0.5px 发丝线 + 悬停/按压淡底（圆角 9）
 void drawDockBarSurface(const void* vp, el::Canvas& cv) {
   const auto& v = *static_cast<const DockBarSurfaceVisual*>(vp);
-  cv.drawShadow(v.bounds, 10.f, 16.f, 0.f, 4.f, v.shadow);
-  cv.fillRoundRect(v.bounds, 10.f, v.bg);
+  cv.drawShadow(v.bounds, 9.f, 16.f, 0.f, 4.f, v.shadow);
+  if (v.blur_sigma > 0.5f) {
+    cv.fillBackdropBlur(v.bounds, 9.f, v.blur_sigma, 1.5f, v.bg);
+  } else {
+    cv.fillRoundRect(v.bounds, 9.f, v.bg);
+  }
   // 使用引擎 60fps hoverT/activeT 平滑插值，并在悬停右侧草稿移除按钮时抑制整条高亮
   if (!v.suppress_highlight) {
     if (v.activeT > 0.01f) {
-      cv.fillRoundRect(v.bounds, 10.f, v.active_bg.scaleAlpha(v.activeT));
+      cv.fillRoundRect(v.bounds, 9.f, v.active_bg.scaleAlpha(v.activeT));
     } else if (v.hoverT > 0.01f) {
-      cv.fillRoundRect(v.bounds, 10.f, v.hover_bg.scaleAlpha(v.hoverT));
+      cv.fillRoundRect(v.bounds, 9.f, v.hover_bg.scaleAlpha(v.hoverT));
     }
   }
-  cv.strokeRoundRect(v.bounds, 10.f, v.border, 0.5f);
+  cv.strokeRoundRect(v.bounds, 9.f, v.border, 0.5f);
 }
 
 void emitSmallTxt(std::wstring_view txt,

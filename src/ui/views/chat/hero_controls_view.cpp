@@ -87,8 +87,8 @@ void renderTriggerChip(bool active,
                        el::Slot content) {
   renderHoverSurface(
       el::LayoutKind::Row,
-      el::Mod().fixedHeight(28.f).padding(8.f, 0.f).gapSize(gap).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-      active ? pal.bg_hover : el::Color(0u), pal.bg_hover, 8.f, el::Color(0u), 0.f,
+      el::Mod().fixedHeight(28.f).padding(12.f, 0.f, 4.f, 0.f).gapSize(gap).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+      active ? pal.bg_hover : el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
       [](el::Event& ev) {
         if (ev.type == el::EventType::PointerDown && ev.button == 0) {
           ev.stop();

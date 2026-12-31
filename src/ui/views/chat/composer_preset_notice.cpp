@@ -127,11 +127,12 @@ void renderComposerPresetSeat(const std::shared_ptr<AppController>& ctrl,
                       el::LayoutKind::Row,
                       el::Mod()
                           .fixedHeight(28.f)
-                          .padding(icon_only ? 7.f : 8.f, 0.f)
+                          // 上游触发 padding 为 0 4 0 12；纯图标态收窄 2px 以保持既有 43px 宽度测量
+                          .padding(icon_only ? 10.f : 12.f, 0.f, 4.f, 0.f)
                           .gapSize(4.f)
                           .alignItems(el::Align::Center)
                           .cursorShape(el::CursorShape::Hand),
-                      rest_bg, pal.bg_hover, 8.f, border_col, want_notice ? 1.f : 0.f,
+                      rest_bg, pal.bg_hover, 6.f, border_col, want_notice ? 1.f : 0.f,
                       [](el::Event& ev) {
                         if (ev.type == el::EventType::PointerDown && ev.button == 0) {
                           ev.stop();
@@ -141,13 +142,13 @@ void renderComposerPresetSeat(const std::shared_ptr<AppController>& ctrl,
                       },
                       [&]() {
                         renderDshIcon(DshIcon::BotPreset, 14.f,
-                                      want_notice ? pal.accent : pal.text_primary);
+                                      want_notice ? pal.accent : pal.text_secondary);
                         if (!icon_only) {
                           el::FontSpec pf = el::Tok::font(el::Tk::kFontBase);
                           pf.size = 13.f;
                           pf.weight = 500;
                           el::ui::TextProps tp{cur_label, el::Tk::kFontBase,
-                                               want_notice ? el::Tk::kColorPrimary : el::Tk::kColorTextPrimary};
+                                               want_notice ? el::Tk::kColorPrimary : el::Tk::kColorTextSecondary};
                           tp.fontSpec = &pf;
                           tp.maxLines = 1;
                           tp.ellipsis = true;

@@ -24,10 +24,10 @@ namespace dsh::ui {
 
 namespace {
 
-// 输入框卡片表面绘制：28px 大圆角、柔和阴影、中性 1px 发丝描边（无聚焦蓝框）
+// 输入框卡片表面绘制：20px 圆角、elevation-soft 柔光阴影、border-l2 发丝描边（无聚焦蓝框）
 struct DshComposerCardVisual : el::VisualBase {
   el::Color bg, stroke, shadow_near, shadow_far;
-  float radius = 28.f;
+  float radius = 20.f;
 };
 
 void drawDshComposerCard(const void* vp, el::Canvas& c) {
@@ -111,13 +111,13 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
   renderComposerSeat(ctrl, pal, max_w, is_hero, [&]() {
     renderComposerTodoBar(ctrl, pal);
 
-    const bool dark = ctrl->isDarkTheme();
     auto card_vis = std::make_shared<DshComposerCardVisual>();
+    // 输入框主面在明暗主题均与 layer-2 相同；描边取 border-l2；双层柔光均为 3% 黑
     card_vis->bg = pal.bg_elevated;
-    card_vis->stroke = dark ? el::Color(0x1FFFFFFFu) : el::Color(0x1A000000u);
-    card_vis->shadow_near = dark ? el::Color(0x18000000u) : el::Color(0x0A000000u);
-    card_vis->shadow_far = dark ? el::Color(0x0E000000u) : el::Color(0x08000000u);
-    card_vis->radius = 28.f;
+    card_vis->stroke = pal.border_hairline;
+    card_vis->shadow_near = el::Color(0x08000000u);
+    card_vis->shadow_far = el::Color(0x08000000u);
+    card_vis->radius = 20.f;
 
     el::EmitSpec card_spec;
     card_spec.kind = el::ComponentKind::RichComposer;
@@ -239,7 +239,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
     el::ui::Stack(el::Mod().fillMaxWidth(), [&]() {
     card_node_ref = el::Emit(
         card_spec,
-        el::Mod().fillMaxWidth().padding(8.f, 8.f, 8.f, 8.f).gapSize(10.f),
+        el::Mod().fillMaxWidth().padding(8.f, 8.f, 8.f, 0.f).gapSize(12.f),
         [&]() {
           // 结构化引用胶囊条（引用消息/代码片段时展示在输入框上方，可一键清除）
           if (const auto& qchip = ctrl->pendingQuoteChip(); qchip.has_value()) {
@@ -522,7 +522,8 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
                           return false;
                         },
                         [&]() {
-                          renderDshIcon(btn_icon, 15.f, el::Color(0xFFFFFFFFu));
+                          // 禁用态整钮按 0.4 透明度呈现，图标同步淡出
+                          renderDshIcon(btn_icon, 15.f, interactive ? el::Color(0xFFFFFFFFu) : el::Color(0x66FFFFFFu));
                         });
                   },
                   send_sc, 500, !interactive);
@@ -530,7 +531,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
           };
 
           if (wrap_two_rows) {
-            el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
+            el::ui::Column(el::Mod().fillMaxWidth().gapSize(kBarGap).padding(0.f, 4.f, 0.f, 8.f), [&]() {
               emitLeftControls(true);
               el::ui::Row(
                   el::Mod().fillMaxWidth().justifyContent(el::Justify::End).alignItems(el::Align::Center),
@@ -538,7 +539,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
             });
           } else {
             el::ui::Row(
-                el::Mod().fillMaxWidth().gapSize(kBarGap).alignItems(el::Align::Center),
+                el::Mod().fillMaxWidth().gapSize(kBarGap).padding(0.f, 4.f, 0.f, 8.f).alignItems(el::Align::Center),
                 [&]() {
                   emitLeftControls(false);
                   el::ui::Box(el::Mod().growWeight(1.f));

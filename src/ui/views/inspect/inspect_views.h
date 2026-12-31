@@ -17,7 +17,7 @@ void renderTrajectoryInspectorPane(const std::shared_ptr<AppController>& ctrl,
                                    const DshPalette& pal,
                                    std::function<void()> on_close);
 
-// 智能体团队协作菜单项、风险确认弹窗与顶栏子代理任务胶囊（实现于 team_panel_view.cpp）
+// 智能体团队协作菜单项与风险确认弹窗（实现于 team_panel_view.cpp）
 void renderModelMenuTeamRow(const std::shared_ptr<AppController>& ctrl,
                             const DshPalette& pal,
                             std::function<void()> on_open_pane);
@@ -26,7 +26,5 @@ void renderModelMenuTeamPane(const std::shared_ptr<AppController>& ctrl,
                              std::function<void()> on_back,
                              std::function<void()> on_dismiss_popover);
 void renderTeamDisableConfirmModal(const std::shared_ptr<AppController>& ctrl);
-void renderSessionTeamAndSubagentsChip(const std::shared_ptr<AppController>& ctrl,
-                                       const DshPalette& pal);
 
 }  // namespace dsh::ui

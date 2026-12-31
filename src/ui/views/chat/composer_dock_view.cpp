@@ -21,7 +21,7 @@ namespace dsh::ui {
 namespace {
 
 
-// 活跃目标进度栏（隐藏已完成目标，支持行内编辑目标、暂停/恢复与清除操作，并可展开验收条件列表）
+// 目标栏：只展示未完成目标，单行菜单面胶囊（目标图标 + 阶段词 + 目标内容 + 编辑/清除/暂停恢复）
 void renderComposerGoalBar(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
   const auto& goal_opt = ctrl->activeGoal();
   if (!goal_opt.has_value() || goal_opt->objective.empty() ||
@@ -30,200 +30,156 @@ void renderComposerGoalBar(const std::shared_ptr<AppController>& ctrl, const Dsh
   }
   const auto& goal = *goal_opt;
 
-  // 按 session_id + goal.id 隔离 Hook 状态，切会话或换目标时自动复位编辑态与展开态
+  // 按 session_id + goal.id 隔离 Hook 状态，切会话或换目标时自动复位编辑态
   const uint64_t goal_key = std::hash<std::string>{}("goal:" + ctrl->activeSessionId() + ":" + goal.id);
   el::ui::Key(goal_key, [&]() {
-    auto expanded_st = el::ui::UseState(false);
     auto editing_st = el::ui::UseState(false);
     auto draft_st = el::ui::UseState(std::wstring{});
-    int met_cnt = 0;
-    for (const auto& c : goal.criteria) {
-      if (c.met) ++met_cnt;
-    }
     const bool paused = (goal.status == "paused");
     const bool blocked = (goal.status == "blocked");
-    const el::Color dot_col = (paused || blocked) ? pal.warning : pal.accent;
+    const bool show_resume = paused || blocked;
+    // 控制器在轮次耗尽时拒绝恢复：按钮禁用并说明原因，避免无反馈点击
+    const bool resume_disabled = show_resume && goal.max_rounds > 0 && goal.rounds_used >= goal.max_rounds;
 
     auto isTrimmedEmpty = [](const std::wstring& s) {
       for (wchar_t ch : s) if (!std::iswspace(ch)) return false;
       return true;
     };
 
+    auto panel_vis = makeMenuPopoverSurfaceVisual(pal, ctrl->isDarkTheme());
+    panel_vis->radius = 9.f;
+    el::EmitSpec panel_spec;
+    panel_spec.kind = el::ComponentKind::Box;
+    panel_spec.layout = el::LayoutKind::Row;
+    panel_spec.visual = panel_vis;
+    panel_spec.draw = drawMenuPopoverSurface;
+
+    // 圆形透明动作按钮工厂：禁用时置灰且不响应，可用时带 60fps 悬停淡底
+    auto circleBtn = [&pal](bool disabled, std::function<void()> on_click, el::Slot icon_slot) {
+      renderHoverSurface(
+          el::LayoutKind::Row,
+          el::Mod().fixedWidth(28.f).fixedHeight(28.f).alignItems(el::Align::Center)
+              .justifyContent(el::Justify::Center)
+              .cursorShape(disabled ? el::CursorShape::Arrow : el::CursorShape::Hand),
+          el::Color(0u), disabled ? el::Color(0u) : pal.bg_hover, 999.f, el::Color(0u), 0.f,
+          disabled ? el::EventFn{} : el::ui::makeActivatableHandler(std::move(on_click)),
+          std::move(icon_slot), disabled ? el::Color(0u) : pal.bg_active, !disabled, disabled);
+    };
+    auto actionBtn = [&](std::wstring_view tip, el::Slot icon_slot, std::function<void()> on_click,
+                         bool disabled = false) {
+      renderDshTooltip(tip, el::Placement::AboveCenter,
+                       [&]() { circleBtn(disabled, on_click, icon_slot); }, {}, 500, disabled);
+    };
+    auto saveDraft = [ctrl, editing_st, draft_st, isTrimmedEmpty]() {
+      if (isTrimmedEmpty(draft_st.peek())) return;
+      ctrl->editActiveGoal(utf::wideToUtf8(draft_st.peek()));
+      editing_st.set(false);
+    };
+
+    el::Modifier bar_mod = el::Mod().fillMaxWidth().padding(12.f, 4.f, 5.f, 4.f).gapSize(10.f)
+                                     .alignItems(editing_st.get() ? el::Align::End : el::Align::Center);
+    if (editing_st.get()) bar_mod.minSize(0.f, 36.f);
+    else bar_mod.fixedHeight(36.f);
+
     el::ui::Box(el::Mod().fillMaxWidth().padding(12.f, 0.f), [&]() {
-      el::ui::Column(
-          el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_hairline, 1.f)
-              .radius(14.f).padding(10.f, 6.f).gapSize(6.f),
-          [&]() {
-            if (editing_st.get()) {
-              el::ui::Key(0x60A1u, [&]() {
-                const bool empty_draft = isTrimmedEmpty(draft_st.get());
-                el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
-                  el::ui::InputProps ip;
-                  ip.value = draft_st.get();
-                  ip.size = el::ControlSize::Sm;
-                  ip.borderless = true;
-                  ip.transparent = true;
-                  ip.focusRing = false;
-                  ip.autoFocus = true;
-                  ip.placeholder = ctrl->tr(L"输入新的目标描述…", L"Edit goal objective…");
-                  ip.onChange = [draft_st](std::wstring v) mutable { draft_st.set(std::move(v)); };
-                  ip.onKeyDown = [ctrl, editing_st, draft_st, isTrimmedEmpty](el::Event& ev) mutable {
-                    if (ev.type == el::EventType::KeyDown && ev.vk == el::Key::kEnter && !ev.shift) {
-                      if (!isTrimmedEmpty(draft_st.peek())) {
-                        ctrl->editActiveGoal(utf::wideToUtf8(draft_st.peek()));
-                        editing_st.set(false);
-                      }
-                      ev.stop();
-                      return true;
-                    }
-                    if (ev.type == el::EventType::KeyDown && ev.vk == el::Key::kEscape) {
-                      editing_st.set(false);
-                      ev.stop();
-                      return true;
-                    }
-                    return false;
-                  };
-                  el::ui::Input(ip, el::Mod().growWeight(1.f));
+      el::Emit(panel_spec, bar_mod, [&]() {
+        if (editing_st.get()) {
+          el::ui::Key(0x60A1u, [&]() {
+            const bool empty_draft = isTrimmedEmpty(draft_st.get());
+            el::ui::InputProps ip;
+            ip.value = draft_st.get();
+            ip.size = el::ControlSize::Sm;
+            ip.borderless = true;
+            ip.transparent = true;
+            ip.focusRing = false;
+            ip.autoFocus = true;
+            ip.fontSize = 13.f;
+            ip.lineHeight = 20.f;
+            ip.minHeight = 28.f;
+            ip.multiline = true;
+            ip.minLines = 1;
+            ip.maxLines = 6;
+            ip.autosize = true;
+            ip.placeholder = ctrl->tr(L"输入新的目标描述…", L"Edit goal objective…");
+            ip.onChange = [draft_st](std::wstring v) mutable { draft_st.set(std::move(v)); };
+            ip.onKeyDown = [save_draft = saveDraft, editing_st](el::Event& ev) mutable {
+              if (ev.type == el::EventType::KeyDown && ev.vk == el::Key::kEnter && !ev.shift) {
+                save_draft();
+                ev.stop();
+                return true;
+              }
+              if (ev.type == el::EventType::KeyDown && ev.vk == el::Key::kEscape) {
+                editing_st.set(false);
+                ev.stop();
+                return true;
+              }
+              return false;
+            };
+            el::ui::Input(ip, el::Mod().growWeight(1.f));
 
-                  renderDshTooltip(
-                      ctrl->tr(L"保存目标", L"Save"),
-                      el::Placement::AboveCenter,
-                      [&]() {
-                        el::ui::Box(el::Mod().opacity(empty_draft ? 0.4f : 1.f), [&]() {
-                          renderSmallIconBtn(
-                              24.f, [&]() { renderVecIcon(L"check", 12.f, pal.accent); },
-                              [ctrl, editing_st, draft_st, isTrimmedEmpty]() mutable {
-                                if (!isTrimmedEmpty(draft_st.peek())) {
-                                  ctrl->editActiveGoal(utf::wideToUtf8(draft_st.peek()));
-                                  editing_st.set(false);
-                                }
-                              },
-                              false, 5.f);
-                        });
-                      },
-                      {}, 350);
-
-                  renderDshTooltip(
-                      ctrl->tr(L"取消编辑", L"Cancel"),
-                      el::Placement::AboveCenter,
-                      [&]() {
-                        renderSmallIconBtn(
-                            24.f, [&]() { renderVecIcon(L"close", 11.f, pal.text_tertiary); },
-                            [editing_st]() mutable { editing_st.set(false); }, false, 5.f);
-                      },
-                      {}, 350);
-                });
-              });
-              return;
-            }
-
-            el::ui::Key(0x60A2u, [&]() {
-            el::ui::Row(el::Mod().fillMaxWidth().fixedHeight(24.f).gapSize(4.f).alignItems(el::Align::Center), [&]() {
-              renderHoverSurface(
-                  el::LayoutKind::Row,
-                  el::Mod().growWeight(1.f).fixedHeight(24.f).padding(4.f, 0.f).gapSize(8.f)
-                      .alignItems(el::Align::Center)
-                      .cursorShape(goal.criteria.empty() ? el::CursorShape::Arrow : el::CursorShape::Hand),
-                  el::Color(0u), goal.criteria.empty() ? el::Color(0u) : pal.bg_hover, 6.f, el::Color(0u), 0.f,
-                  [expanded_st, has_crit = !goal.criteria.empty()](el::Event& ev) mutable {
-                    if (!has_crit || ev.type != el::EventType::PointerDown || ev.button != 0) return false;
-                    expanded_st.set(!expanded_st.peek());
-                    ev.stop();
-                    return true;
-                  },
-                  [&]() {
-                    renderStatusPulseDot(6.f, dot_col, !paused && !blocked && ctrl->isAgentRunning());
-                    const std::wstring_view phase_lbl =
-                        blocked ? ctrl->tr(L"目标（受阻）", L"Goal (blocked)")
-                                : (paused ? ctrl->tr(L"目标（已暂停）", L"Goal (paused)")
-                                          : ctrl->tr(L"目标", L"Goal"));
-                    renderDockLabel(phase_lbl, 11.5f, (paused || blocked) ? el::Tk::kColorWarning : el::Tk::kColorPrimary, 600);
-                    renderDockLabel(utf::utf8ToWide(goal.objective), 12.f, el::Tk::kColorTextPrimary, 500,
-                                    el::Tk::kFontBase, true, el::Mod().growWeight(1.f));
-                    std::wstring stat;
-                    if (!goal.criteria.empty()) {
-                      stat = std::to_wstring(met_cnt) + L"/" + std::to_wstring(goal.criteria.size());
-                    }
-                    if (goal.max_rounds > 0) {
-                      if (!stat.empty()) stat += L" · ";
-                      stat += std::to_wstring(goal.rounds_used) + L"/" + std::to_wstring(goal.max_rounds);
-                    }
-                    if (!stat.empty()) {
-                      renderDockLabel(stat, 11.f, el::Tk::kColorTextPlaceholder, 400, el::Tk::kFontMono);
-                    }
-                    if (!goal.criteria.empty()) {
-                      renderAnimatedChevron(expanded_st.get(), 11.f, pal.text_muted);
-                    }
-                  });
-
+            el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
               renderDshTooltip(
-                  ctrl->tr(L"编辑目标", L"Edit goal"),
-                  el::Placement::AboveCenter,
+                  ctrl->tr(L"保存目标", L"Save goal"), el::Placement::AboveCenter,
                   [&]() {
-                    renderSmallIconBtn(
-                        22.f, [&]() { renderDshIcon(DshIcon::EditPen, 12.f, pal.text_tertiary); },
-                        [editing_st, draft_st, obj = utf::utf8ToWide(goal.objective)]() mutable {
-                          draft_st.set(obj);
-                          editing_st.set(true);
-                        },
-                        false, 5.f);
-                  },
-                  {}, 350);
-
-              renderDshTooltip(
-                  ctrl->tr(L"清除目标", L"Clear goal"),
-                  el::Placement::AboveCenter,
-                  [&]() {
-                    renderSmallIconBtn(
-                        22.f, [&]() { renderDshIcon(DshIcon::Trash, 12.f, pal.text_tertiary); },
-                        [ctrl]() { ctrl->clearActiveGoal(); }, false, 5.f);
-                  },
-                  {}, 350);
-
-              renderDshTooltip(
-                  paused ? ctrl->tr(L"恢复目标", L"Resume goal") : ctrl->tr(L"暂停目标", L"Pause goal"),
-                  el::Placement::AboveCenter,
-                  [&]() {
-                    renderSmallIconBtn(
-                        22.f,
-                        [&]() {
-                          if (paused) {
-                            renderDshIcon(DshIcon::TriangleRight, 11.f, pal.text_tertiary);
-                          } else {
-                            el::ui::Row(el::Mod().gapSize(2.5f).alignItems(el::Align::Center), [&]() {
-                              el::ui::Box(el::Mod().fixedWidth(2.f).fixedHeight(9.5f).radius(1.f).background(pal.text_tertiary));
-                              el::ui::Box(el::Mod().fixedWidth(2.f).fixedHeight(9.5f).radius(1.f).background(pal.text_tertiary));
-                            });
-                          }
-                        },
-                        [ctrl, paused]() { ctrl->setActiveGoalPaused(!paused); }, false, 5.f);
-                  },
-                  {}, 350);
-            });
-
-            if (!goal.criteria.empty()) {
-              renderAnimatedDisclosure(expanded_st.get(), [&]() {
-                el::ui::Column(el::Mod().fillMaxWidth().padding(4.f, 2.f).gapSize(4.f), [&]() {
-                  for (const auto& c : goal.criteria) {
-                    el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                      if (c.met) {
-                        el::ui::Box(
-                            el::Mod().fixedWidth(13.f).fixedHeight(13.f).radius(999.f).background(pal.success)
-                                .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
-                            [&]() { renderVecIcon(L"check", 8.5f, el::Color(0xFFFFFFFFu)); });
-                      } else {
-                        el::ui::Box(el::Mod().fixedWidth(12.f).fixedHeight(12.f).radius(999.f).border(pal.border_card, 1.5f));
-                      }
-                      renderDockLabel(utf::utf8ToWide(c.description), 12.f,
-                                      c.met ? el::Tk::kColorTextPlaceholder : el::Tk::kColorTextSecondary,
-                                      400, el::Tk::kFontBase, true, el::Mod().growWeight(1.f));
+                    el::ui::Box(el::Mod().opacity(empty_draft ? 0.4f : 1.f), [&]() {
+                      circleBtn(empty_draft, [saveDraft]() { saveDraft(); },
+                                [&]() { renderVecIcon(L"check", 14.f, pal.text_tertiary); });
                     });
-                  }
-                });
-              });
-            }
+                  },
+                  {}, 500);
+              renderDshTooltip(
+                  ctrl->tr(L"取消编辑", L"Cancel edit"), el::Placement::AboveCenter,
+                  [&]() {
+                    circleBtn(false, [editing_st]() { editing_st.set(false); },
+                              [&]() { renderVecIcon(L"close", 14.f, pal.text_tertiary); });
+                  },
+                  {}, 500);
             });
           });
+          return;
+        }
+
+        el::ui::Key(0x60A2u, [&]() {
+          el::ui::Box(
+              el::Mod().fixedWidth(14.f).fixedHeight(14.f).alignItems(el::Align::Center)
+                  .justifyContent(el::Justify::Center),
+              [&]() { renderDshIcon(DshIcon::GoalTarget, 14.f, pal.text_tertiary); });
+          const std::wstring_view phase_lbl =
+              blocked ? ctrl->tr(L"受阻的目标", L"Blocked Goal")
+                      : (paused ? ctrl->tr(L"已暂停的目标", L"Paused Goal")
+                                : ctrl->tr(L"进行中的目标", L"Ongoing Goal"));
+          renderDockLabel(phase_lbl, 13.f, el::Tk::kColorTextPrimary, 500);
+          renderDockLabel(utf::utf8ToWide(goal.objective), 13.f, el::Tk::kColorTextSecondary, 400,
+                          el::Tk::kFontBase, true, el::Mod().growWeight(1.f));
+
+          el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+            actionBtn(ctrl->tr(L"编辑目标", L"Edit goal"),
+                      [&]() { renderDshIcon(DshIcon::EditPen, 14.f, pal.text_tertiary); },
+                      [editing_st, draft_st, obj = utf::utf8ToWide(goal.objective)]() mutable {
+                        draft_st.set(obj);
+                        editing_st.set(true);
+                      });
+            actionBtn(ctrl->tr(L"清除目标", L"Clear goal"),
+                      [&]() { renderDshIcon(DshIcon::Trash, 14.f, pal.text_tertiary); },
+                      [ctrl]() { ctrl->clearActiveGoal(); });
+            const std::wstring_view toggle_tip =
+                show_resume
+                    ? (resume_disabled
+                           ? ctrl->tr(L"已达到最大轮次，无法恢复", L"Maximum rounds reached; cannot resume")
+                           : ctrl->tr(L"恢复目标", L"Resume goal"))
+                    : ctrl->tr(L"暂停目标", L"Pause goal");
+            actionBtn(toggle_tip,
+                      [&]() {
+                        renderDshIcon(show_resume ? DshIcon::PlayTriangle : DshIcon::PauseBars, 14.f,
+                                      pal.text_tertiary);
+                      },
+                      [ctrl, show_resume, resume_disabled]() {
+                        if (!resume_disabled) ctrl->setActiveGoalPaused(!show_resume);
+                      },
+                      resume_disabled);
+          });
+        });
+      });
     });
   });
 }
@@ -629,10 +585,10 @@ void renderComposerTodoBar(const std::shared_ptr<AppController>& ctrl, const Dsh
   renderComposerGoalBar(ctrl, pal);
   ctrl->uiPluginHost().renderComposerTopDockSlot(pal);
   // React 座位 conversation.composer.dock：composer 上方 dock 的插件组件（无条目时不占位）
-    // React 座位 conversation.composer.dock：composer 上方 dock 的插件组件（高度按条目数自适应）
-  ctrl->uiPluginHost().renderSeat(pal, "conversation.composer.dock", 48.f);  // React 座位 conversation.input.dock：输入条 dock 的插件组件（todo/queue/goal 等），无条目时不占位
-    // React 座位 conversation.input.dock：输入条 dock 的插件组件（高度按条目数自适应）
-  ctrl->uiPluginHost().renderSeat(pal, "conversation.input.dock", 44.f);  const auto& todos = ctrl->activeTodos();
+  ctrl->uiPluginHost().renderSeat(pal, "conversation.composer.dock", 48.f);
+  // React 座位 conversation.input.dock：输入条 dock 的插件组件（todo/queue 等），无条目时不占位
+  ctrl->uiPluginHost().renderSeat(pal, "conversation.input.dock", 44.f);
+  const auto& todos = ctrl->activeTodos();
   if (todos.empty()) return;
 
   el::ui::Key(0xD554u, [&]() {
@@ -647,65 +603,90 @@ void renderComposerTodoBar(const std::shared_ptr<AppController>& ctrl, const Dsh
       else ++pend_cnt;
     }
 
-    std::wstring summary = ctrl->isEnglish() ? L"Tasks" : L"任务";
-    if (done_cnt > 0) summary += L" · " + std::to_wstring(done_cnt) + (ctrl->isEnglish() ? L" done" : L" 已完成");
-    if (prog_cnt > 0) summary += L" · " + std::to_wstring(prog_cnt) + (ctrl->isEnglish() ? L" active" : L" 进行中");
-    if (pend_cnt > 0) summary += L" · " + std::to_wstring(pend_cnt) + (ctrl->isEnglish() ? L" pending" : L" 待处理");
+    // 进度摘要：省略 0 项，段间以宽空格 + 中点分隔（与上游一致）
+    auto fillCount = [](std::wstring_view tmpl, std::wstring_view key, int n) {
+      std::wstring out(tmpl);
+      const auto pos = out.find(key);
+      if (pos != std::wstring::npos) out.replace(pos, key.size(), std::to_wstring(n));
+      return out;
+    };
+    std::wstring progress;
+    auto appendPart = [&](std::wstring_view tmpl, std::wstring_view key, int n) {
+      if (n <= 0) return;
+      if (!progress.empty()) progress += L"\u2002·\u2002";
+      progress += fillCount(tmpl, key, n);
+    };
+    appendPart(ctrl->tr(L"{done} 已完成", L"{done} completed"), L"{done}", done_cnt);
+    appendPart(ctrl->tr(L"{active} 进行中", L"{active} in progress"), L"{active}", prog_cnt);
+    appendPart(ctrl->tr(L"{pending} 待处理", L"{pending} pending"), L"{pending}", pend_cnt);
+
+    auto panel_vis = makeMenuPopoverSurfaceVisual(pal, ctrl->isDarkTheme());
+    panel_vis->radius = 12.f;
+    el::EmitSpec panel_spec;
+    panel_spec.kind = el::ComponentKind::Box;
+    panel_spec.layout = el::LayoutKind::Column;
+    panel_spec.visual = panel_vis;
+    panel_spec.draw = drawMenuPopoverSurface;
 
     el::ui::Box(el::Mod().fillMaxWidth().padding(12.f, 0.f), [&]() {
-      el::ui::Column(
-          el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_hairline, 1.f)
-              .radius(14.f).padding(10.f, 6.f).gapSize(6.f),
-          [&]() {
-            renderHoverSurface(
-                el::LayoutKind::Row,
-                el::Mod().fillMaxWidth().fixedHeight(24.f).padding(4.f, 0.f).gapSize(8.f)
-                    .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-                el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
-                [expanded_st](el::Event& ev) mutable {
-                  if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
-                  expanded_st.set(!expanded_st.peek());
-                  ev.stop();
-                  return true;
-                },
-                [&]() {
-                  renderDshIcon(DshIcon::CheckMark, 13.f, prog_cnt > 0 ? pal.accent : pal.success);
-                  renderDockLabel(summary, 12.f, el::Tk::kColorTextSecondary, 500, el::Tk::kFontBase, false, el::Mod().growWeight(1.f));
-                  // 折叠态朝上，展开态朝下
-                  renderSpringChevron(!expanded_st.get(), 11.f, pal.text_muted, false);
-                });
+      el::Emit(panel_spec, el::Mod().fillMaxWidth(), [&]() {
+        el::ui::Column(el::Mod().fillMaxWidth().padding(12.f, 6.f).gapSize(8.f), [&]() {
+          renderHoverSurface(
+              el::LayoutKind::Row,
+              el::Mod().fillMaxWidth().fixedHeight(24.f).gapSize(10.f).alignItems(el::Align::Center)
+                  .cursorShape(el::CursorShape::Hand),
+              el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
+              [expanded_st](el::Event& ev) mutable {
+                if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
+                expanded_st.set(!expanded_st.peek());
+                ev.stop();
+                return true;
+              },
+              [&]() {
+                el::ui::Box(
+                    el::Mod().fixedWidth(16.f).fixedHeight(16.f).alignItems(el::Align::Center)
+                        .justifyContent(el::Justify::Center),
+                    [&]() { renderDshIcon(DshIcon::Checklist, 16.f, pal.text_tertiary); });
+                renderDockLabel(ctrl->tr(L"任务", L"To-dos"), 13.f, el::Tk::kColorTextPrimary, 500);
+                renderDockLabel(progress, 13.f, el::Tk::kColorTextPlaceholder, 400, el::Tk::kFontBase, true,
+                                el::Mod().growWeight(1.f));
+                // 折叠态朝上，展开态朝下
+                renderSpringChevron(!expanded_st.get(), 16.f, pal.text_tertiary, false);
+              });
 
-            renderAnimatedDisclosure(
-                expanded_st.get(),
-                [&]() {
-                  el::ui::Scroll(
-                      el::ui::ScrollProps{},
-                      el::Mod().fillMaxWidth().maxSize(10000.f, 148.f),
-                      [&]() {
-                        el::ui::Column(el::Mod().fillMaxWidth().padding(4.f, 2.f).gapSize(5.f), [&]() {
-                          for (const auto& td : todos) {
-                            const bool done = (td.status == L"completed");
-                            const bool in_prog = (td.status == L"in_progress");
-                            el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                              if (done) {
-                                el::ui::Box(
-                                    el::Mod().fixedWidth(13.f).fixedHeight(13.f).radius(999.f).background(pal.success)
-                                        .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
-                                    [&]() { renderVecIcon(L"check", 8.5f, el::Color(0xFFFFFFFFu)); });
-                              } else if (in_prog) {
-                                renderStatusPulseDot(7.f, pal.accent, true);
-                              } else {
-                                el::ui::Box(el::Mod().fixedWidth(12.f).fixedHeight(12.f).radius(999.f).border(pal.border_card, 1.5f));
-                              }
-                              renderDockLabel(td.content, 12.5f,
-                                              done ? el::Tk::kColorTextPlaceholder : el::Tk::kColorTextPrimary,
-                                              in_prog ? 500 : 400, el::Tk::kFontBase, true, el::Mod().growWeight(1.f));
-                            });
-                          }
-                        });
+          renderAnimatedDisclosure(
+              expanded_st.get(),
+              [&]() {
+                el::ui::Scroll(
+                    el::ui::ScrollProps{},
+                    el::Mod().fillMaxWidth().maxSize(10000.f, 180.f),
+                    [&]() {
+                      el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
+                        for (const auto& td : todos) {
+                          const bool done = (td.status == L"completed");
+                          const bool in_prog = (td.status == L"in_progress");
+                          el::ui::Row(el::Mod().fillMaxWidth().gapSize(10.f).alignItems(el::Align::Center), [&]() {
+                            el::ui::Box(
+                                el::Mod().fixedWidth(16.f).fixedHeight(16.f).alignItems(el::Align::Center)
+                                    .justifyContent(el::Justify::Center),
+                                [&]() {
+                                  if (done) {
+                                    renderStateDot(SessionDotState::Done, pal.success, 10.f);
+                                  } else if (in_prog) {
+                                    renderStateDot(SessionDotState::Ongoing, pal.text_tertiary, 14.f);
+                                  } else {
+                                    renderStateDot(SessionDotState::Idle, pal.text_tertiary, 10.f);
+                                  }
+                                });
+                            renderDockLabel(td.content, 13.f, el::Tk::kColorTextSecondary, 400,
+                                            el::Tk::kFontBase, true, el::Mod().growWeight(1.f));
+                          });
+                        }
                       });
-                });
-          });
+                    });
+              });
+        });
+      });
     });
   });
 }

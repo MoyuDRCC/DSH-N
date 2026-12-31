@@ -305,7 +305,6 @@ add_library(dsh_ui STATIC
   views/inspect/timeline_schedule_view_helpers.cpp
   views/inspect/timeline_details_view.cpp
   views/inspect/team_panel_view.cpp
-  views/inspect/jobs_panel_view.cpp
 )
 add_library(dsh::ui ALIAS dsh_ui)
 

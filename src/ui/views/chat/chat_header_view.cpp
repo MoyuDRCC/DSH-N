@@ -9,7 +9,6 @@
 #include "ui/theme/dsh_theme.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/theme/shortcut_catalog.h"
-#include "ui/views/inspect/inspect_views.h"
 #include "ui/widgets/dsh_tooltip.h"
 #include "ui/widgets/view_common.h"
 
@@ -441,8 +440,6 @@ void renderSessionTitleOrLineage(const std::shared_ptr<AppController>& ctrl,
         el::ui::Text(tp, el::Mod().maxSize(title_max_w, 20.f));
       });
     });
-
-    renderSessionTeamAndSubagentsChip(ctrl, pal);
     return;
   }
 
