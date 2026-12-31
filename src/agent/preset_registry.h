@@ -111,7 +111,8 @@ public:
   std::string resolveEffectiveDefault(std::string_view configured_default,
                                       bool coding_tools_enabled = true,
                                       bool legacy_enabled = false,
-                                      std::string_view deployment_default = {}) const;
+                                      std::string_view deployment_default = {},
+                                      bool chat_enabled = false) const;
 
   // 解析会话绑定预设的人设提示词（替换 {{model}}）、工具过滤器与上下文开关
   ResolvedSessionPreset resolveForSession(std::string_view preset_id, std::string_view model_name) const;

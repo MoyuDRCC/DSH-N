@@ -262,7 +262,7 @@ int cmdChat(int argc, char** argv) {
   if (preset.empty()) {
     preset = dsh::agent::AgentPresetRegistry::shared().resolveEffectiveDefault(
         cfg.default_agent_preset, cfg.show_code_work_view, cfg.legacy_enabled.value_or(false),
-        cfg.deployment_agent_preset);
+        cfg.deployment_agent_preset, cfg.chat_enabled.value_or(false));
   } else {
     auto found_preset = dsh::agent::AgentPresetRegistry::shared().find(preset);
     if (!found_preset.has_value() || found_preset->isBroken()) {

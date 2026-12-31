@@ -69,6 +69,9 @@ void ConfigMapper::applyCuaWindows(const OJson& obj, const ConfigSource& src) {
       if (v.is_boolean() && !v.get<bool>()) {
         ccfg["agentPreset"] = false;
         put(rid + "." + k);
+      } else {
+        addDiagnostic(diags_, src, std::string(kConfigDiagRetiredFeature), rid + "." + k,
+                      "cua-windows.agentPreset is retired; configure tool-cua exposedTool (cua or cua_run_code) in each preset instead");
       }
     } else if (k == "recentActivityWindowMs") {
       if (v.is_string() && v.get_ref<const std::string&>() == "off") {

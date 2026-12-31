@@ -131,9 +131,10 @@ void AppController::selectSession(const std::string& session_id) {
   active_session_origin_ = it->origin;
   active_session_recorded_preset_ =
       it->agent_preset.empty() ? std::nullopt : std::optional<std::string>(it->agent_preset);
-  // 打开未选定预设的历史会话（含导入对话）或聊天会话时自动启用聊天模式；显式关闭后不再触发
+  // 打开未选定预设的历史会话（含导入对话）或聊天会话时自动启用聊天模式；显式关闭后不再触发。
+  // 会话不记录 requestHeader，以“无预设 + 已有轮次 + 非子会话”近似上游的导入对话判定。
   if (!config_.chat_enabled.has_value() &&
-      ((it->agent_preset.empty() && !it->blank) || it->agent_preset == "chat")) {
+      ((it->agent_preset.empty() && !it->blank && it->origin.empty()) || it->agent_preset == "chat")) {
     config_.chat_enabled = true;
     persistConfigAsync();
   }

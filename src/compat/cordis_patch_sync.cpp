@@ -88,7 +88,8 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
        cfg.default_model != baseline.default_model ||
        cfg.default_reasoning_effort != baseline.default_reasoning_effort);
   const bool dirty_preset =
-      (cfg.default_agent_preset != baseline.default_agent_preset || cfg.legacy_enabled != baseline.legacy_enabled);
+      (cfg.selected_agent_preset != baseline.selected_agent_preset ||
+       cfg.default_agent_preset != baseline.default_agent_preset || cfg.legacy_enabled != baseline.legacy_enabled);
   const bool dirty_chat = (cfg.chat_enabled != baseline.chat_enabled);
   const bool dirty_permission = (cfg.default_permission_mode != baseline.default_permission_mode);
   const bool dirty_deepseek =
@@ -327,11 +328,17 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   }
   if (dirty_preset) {
     // 设置页仅改写易失字段 selectedDefault 与传统模式开关，避免修改 default 触发配置重载
-    std::vector<yaml::SyncKv> preset_entries = {
-        {"selectedDefault", cfg.default_agent_preset, cfg.default_agent_preset == "ptc", false, false},
-        // 显式选择写入该开关，标记为新格式配置并停止旧默认迁移
-        {"legacyEnabled", cfg.legacy_enabled.value_or(false) ? "true" : "false", false, false, false},
-    };
+    std::vector<yaml::SyncKv> preset_entries;
+    const bool selected_changed = (cfg.selected_agent_preset != baseline.selected_agent_preset ||
+                                   cfg.default_agent_preset != baseline.default_agent_preset);
+    if (selected_changed) {
+      // 用户显式选择始终落盘（即使等于 ptc）；与上游 settings-store 保持一致
+      const std::string selected = cfg.selected_agent_preset.value_or(cfg.default_agent_preset);
+      preset_entries.push_back({"selectedDefault", selected, false, false, false});
+    }
+    // 显式选择写入该开关，标记为新格式配置并停止旧默认迁移
+    preset_entries.push_back(
+        {"legacyEnabled", cfg.legacy_enabled.value_or(false) ? "true" : "false", false, false, false});
     any_changed |= yaml::patchSectionInPlace(
         lines, {"agent-preset-registry", "@deepseek-ai/dsh-agent-preset-registry", std::move(preset_entries)});
   }

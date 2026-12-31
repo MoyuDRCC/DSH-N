@@ -89,8 +89,8 @@ void renderCuaGuidanceAndPreferencesSection(
                                L"Currently running with standard user privileges. Apps running with higher privileges (such as administrator) may not be controllable."),
                       13.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth(), false, false);
     }
-    emitSectionText(ctrl->tr(L"智能体模式直接使用 cua，传统模式使用 cua_run_code；聊天与极简模式默认不启用，自定义预设可通过 cuaExposedTool 声明。可在“设置 → Agent 预设”中切换模式。",
-                             L"Agent mode exposes cua and Legacy mode exposes cua_run_code; Chat and Minimal do not enable CUA by default, and custom presets can opt in with cuaExposedTool. Switch modes in Settings → Agent presets."),
+    emitSectionText(ctrl->tr(L"智能体模式直接使用 cua，传统模式使用 cua_run_code；聊天与极简模式默认不启用。自定义预设默认使用 cua_run_code，可通过 cuaExposedTool 改为 cua 或 none。可在“设置 → Agent 预设”中切换模式。",
+                             L"Agent mode exposes cua and Legacy mode exposes cua_run_code; Chat and Minimal do not enable CUA by default. Custom presets use cua_run_code by default and can override it with cuaExposedTool (cua or none). Switch modes in Settings → Agent presets."),
                     13.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth(), false, false);
   });
 

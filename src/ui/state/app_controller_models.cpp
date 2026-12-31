@@ -526,12 +526,16 @@ bool AppController::isPlanModeAllowedForSession(std::string_view session_id) con
 std::string AppController::defaultAgentPreset() const {
   return agent::AgentPresetRegistry::shared().resolveEffectiveDefault(
       config_.default_agent_preset, config_.show_code_work_view, config_.legacy_enabled.value_or(false),
-      config_.deployment_agent_preset);
+      config_.deployment_agent_preset, config_.chat_enabled.value_or(false));
 }
 
 std::string AppController::heroSelectedPreset() const {
+  const bool chat_is_default = defaultAgentPreset() == "chat";
+  const bool chat_visible = config_.chat_enabled.value_or(false) || chat_is_default;
   if (staged_preset_id_.has_value() &&
-      agent::AgentPresetRegistry::shared().isHealthySelectable(*staged_preset_id_, config_.show_code_work_view)) {
+      agent::AgentPresetRegistry::shared().isOffered(*staged_preset_id_, config_.show_code_work_view,
+                                                      config_.legacy_enabled.value_or(false), chat_visible,
+                                                      chat_is_default)) {
     return *staged_preset_id_;
   }
   return defaultAgentPreset();
@@ -565,6 +569,7 @@ void AppController::setDefaultAgentPreset(std::string preset_id) {
     return;
   }
   config_.default_agent_preset = desc->id;
+  config_.selected_agent_preset = desc->id;
   if (desc->id == "chat" && !config_.chat_enabled.has_value()) config_.chat_enabled = true;
   // 仅同步尚未发消息的空白新会话；已开始对话保留其自身锁定预设以保护 KV Cache
   if (active_session_id_.empty()) {
@@ -579,6 +584,18 @@ void AppController::setDefaultAgentPreset(std::string preset_id) {
 
 void AppController::setLegacyPresetsEnabled(bool enabled) {
   if (config_.legacy_enabled.has_value() && *config_.legacy_enabled == enabled) return;
+  const auto& reg = agent::AgentPresetRegistry::shared();
+  if (enabled) {
+    // 启用传统模式时把当前有效默认写为显式选择，避免旧 standard 值重新成为默认
+    const std::string current = defaultAgentPreset();
+    config_.default_agent_preset = current;
+    config_.selected_agent_preset = current;
+  } else if (staged_preset_id_.has_value()) {
+    if (auto d = reg.find(*staged_preset_id_); d.has_value() && d->availability == agent::PresetAvailability::Legacy) {
+      staged_preset_id_.reset();
+      staged_preset_introduce_ = false;
+    }
+  }
   config_.legacy_enabled = enabled;
   notifyUiChanged();
   persistConfigAsync();
@@ -587,6 +604,10 @@ void AppController::setLegacyPresetsEnabled(bool enabled) {
 void AppController::setChatModeEnabled(bool enabled) {
   if (config_.chat_enabled.has_value() && *config_.chat_enabled == enabled) return;
   config_.chat_enabled = enabled;
+  if (!enabled && staged_preset_id_.value_or("") == "chat" && defaultAgentPreset() != "chat") {
+    staged_preset_id_.reset();
+    staged_preset_introduce_ = false;
+  }
   notifyUiChanged();
   persistConfigAsync();
 }

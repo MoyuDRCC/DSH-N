@@ -825,8 +825,23 @@ void renderHeroPresetSeat(const std::shared_ptr<AppController>& ctrl,
            coding_tools, legacy_enabled, chat_visible, chat_is_default)) {
     if (!d.isBroken()) selectable.push_back(std::move(d));
   }
-  // 仅一个可选模式时隐藏选择器，只显示当前模式的文字标签即可
-  if (selectable.size() <= 1) return;
+  // 仅一个可选模式时不提供切换入口，保留当前模式的固定标签
+  if (selectable.size() <= 1) {
+    el::ui::Key(0xD514u, [&]() {
+      el::ui::Row(el::Mod().fixedHeight(28.f).padding(8.f, 0.f).gapSize(5.f).alignItems(el::Align::Center), [&]() {
+        renderDshIcon(DshIcon::BotPreset, 14.f, pal.text_primary);
+        el::FontSpec pf = el::Tok::font(el::Tk::kFontBase);
+        pf.size = 13.f;
+        pf.weight = 500;
+        el::ui::TextProps tp{cur_label, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+        tp.fontSpec = &pf;
+        tp.maxLines = 1;
+        tp.ellipsis = true;
+        el::ui::Text(tp, el::Mod().maxSize(std::clamp(max_label_w, 40.f, 188.f), 20.f));
+      });
+    });
+    return;
+  }
 
   el::ui::PopoverProps pp;
   pp.placement = el::Placement::BelowStart;

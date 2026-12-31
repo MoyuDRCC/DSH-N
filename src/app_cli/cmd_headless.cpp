@@ -507,7 +507,10 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
         {"defaultModel", c.default_model},
         {"defaultReasoningEffort", c.default_reasoning_effort},
         {"defaultPermissionMode", c.default_permission_mode},
-        {"defaultAgentPreset", c.default_agent_preset},
+        {"defaultAgentPreset", agent::AgentPresetRegistry::shared().resolveEffectiveDefault(
+                                    c.default_agent_preset, /*coding_tools_enabled=*/true,
+                                    c.legacy_enabled.value_or(false), c.deployment_agent_preset,
+                                    c.chat_enabled.value_or(false))},
         {"maxAgentSteps", c.max_agent_steps},
         {"autoCompactTokens", c.auto_compact_tokens},
         {"maxSubagentDepth", c.max_subagent_depth},
@@ -560,7 +563,10 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
       if (pj.is_object()) {
         if (pj.contains("defaultProvider") && pj["defaultProvider"].is_string()) cur.default_provider = pj["defaultProvider"];
         if (pj.contains("defaultModel") && pj["defaultModel"].is_string()) cur.default_model = pj["defaultModel"];
-        if (pj.contains("defaultAgentPreset") && pj["defaultAgentPreset"].is_string()) cur.default_agent_preset = pj["defaultAgentPreset"];
+        if (pj.contains("defaultAgentPreset") && pj["defaultAgentPreset"].is_string()) {
+          cur.default_agent_preset = pj["defaultAgentPreset"];
+          cur.selected_agent_preset = cur.default_agent_preset;
+        }
         if (pj.contains("defaultPermissionMode") && pj["defaultPermissionMode"].is_string()) cur.default_permission_mode = pj["defaultPermissionMode"];
         if (pj.contains("maxAgentSteps") && pj["maxAgentSteps"].is_number_integer()) cur.max_agent_steps = pj["maxAgentSteps"];
       }
@@ -726,7 +732,7 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
     // 新建无头会话尊重配置的默认 Agent 预设
     opts.preset = agent::AgentPresetRegistry::shared().resolveEffectiveDefault(
         rt.cfg.default_agent_preset, /*coding_tools_visible=*/true, rt.cfg.legacy_enabled.value_or(false),
-        rt.cfg.deployment_agent_preset);
+        rt.cfg.deployment_agent_preset, rt.cfg.chat_enabled.value_or(false));
   }
   if (max_steps_override > 0) {
     opts.max_steps_per_turn = max_steps_override;

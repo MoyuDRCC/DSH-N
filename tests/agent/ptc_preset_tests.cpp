@@ -289,7 +289,7 @@ void testAgentPresetsAndConfigSuite() {
   CHECK(reg.cuaExposedTool("minimal").empty());
   CHECK(reg.cuaExposedTool("") == "cua_run_code");
   CHECK(reg.cuaExposedTool("cua-mcp") == "cua_run_code");
-  // 关闭代码视图时 ptc 与 minimal 不可选，默认回退到仍可选的传统模式
+  // 关闭代码视图时 ptc 与 minimal 不可选；Chat 启用时为唯一可见候选，否则兜底传统模式
   const auto non_coding = reg.listAll(false);
   CHECK(non_coding.size() == 2);
   CHECK(reg.resolveEffectiveDefault("ptc", false) == "standard");
@@ -299,6 +299,8 @@ void testAgentPresetsAndConfigSuite() {
   CHECK(reg.resolveEffectiveDefault("standard", true, true) == "standard");
   CHECK(reg.resolveEffectiveDefault("minimal", true, true) == "ptc");
   CHECK(reg.resolveEffectiveDefault("chat", true, false) == "chat");
+  CHECK(reg.resolveEffectiveDefault("ptc", false, false, "", true) == "chat");
+  CHECK(reg.resolveEffectiveDefault("standard", false, false, "", true) == "chat");
   CHECK(reg.normalizePresetId("cordis") == "cordis");
   CHECK(reg.normalizePresetId("creator") == "cordis");
 
@@ -325,6 +327,7 @@ void testAgentPresetsAndConfigSuite() {
 
   auto patch_cfg = loaded2.value();
   patch_cfg.default_agent_preset = "standard";
+  patch_cfg.selected_agent_preset = "standard";
   patch_cfg.legacy_enabled = true;
   patch_cfg.chat_enabled = true;
   CHECK(cfg_store.save(patch_cfg).ok());

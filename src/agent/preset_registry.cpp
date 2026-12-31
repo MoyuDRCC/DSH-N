@@ -662,7 +662,8 @@ std::string AgentPresetRegistry::cuaExposedTool(std::string_view raw_id) const {
 std::string AgentPresetRegistry::resolveEffectiveDefault(std::string_view configured_default,
                                                          bool coding_tools_enabled,
                                                          bool legacy_enabled,
-                                                         std::string_view deployment_default) const {
+                                                         std::string_view deployment_default,
+                                                         bool chat_enabled) const {
   // 依次尝试已保存默认、部署默认与智能体模式；聊天模式作为候选自身视为默认而可见
   for (const std::string_view candidate : {configured_default, deployment_default, std::string_view{"ptc"}}) {
     if (candidate.empty()) continue;
@@ -676,6 +677,8 @@ std::string AgentPresetRegistry::resolveEffectiveDefault(std::string_view config
       return d.id;
     }
   }
+  // Chat 是唯一可见模式时必须回退到 Chat，而不是隐藏的传统模式
+  if (isOffered("chat", coding_tools_enabled, legacy_enabled, chat_enabled, /*chat_is_default=*/false)) return "chat";
   // 关闭代码工具且传统模式未开启时，可见候选为空：回退仍健康可选的传统模式，再回退智能体模式
   if (isHealthySelectable("standard", coding_tools_enabled)) return "standard";
   if (isHealthySelectable("ptc", coding_tools_enabled)) return "ptc";
