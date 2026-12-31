@@ -337,14 +337,23 @@ Result<void> writeFileAtomic(const std::filesystem::path& raw_target_path,
   return Result<void>::success();
 #else
   // 替换既有文件时保留其 rwx 权限位；新建文件默认 0644（受宿主 umask 约束）。
+  // 用 lstat 取目标自身元数据：目标为符号链接时拒绝替换，既不跟随链接也不继承链接目标的权限。
   mode_t existing_mode = 0;
   bool preserve_mode = false;
-  {
+  auto read_target_mode = [&]() -> bool {
+    preserve_mode = false;
     struct stat target_stat {};
-    if (::stat(target_path.c_str(), &target_stat) == 0 && S_ISREG(target_stat.st_mode)) {
+    if (::lstat(target_path.c_str(), &target_stat) != 0) return errno == ENOENT;
+    if (S_ISLNK(target_stat.st_mode)) return false;
+    if (S_ISREG(target_stat.st_mode)) {
       existing_mode = target_stat.st_mode & 0777;
       preserve_mode = true;
     }
+    return true;
+  };
+  if (!read_target_mode()) {
+    return Error::make(ErrorDomain::Io, "ATOMIC_TARGET_SYMLINK",
+                       "Refusing to atomically replace a symbolic link");
   }
   const mode_t mode = preserve_mode ? existing_mode : (owner_only_0600 ? 0600 : 0644);
   // 独占创建（O_EXCL）：撞名时换新 UUID 重试，绝不截断已有文件
@@ -357,11 +366,6 @@ Result<void> writeFileAtomic(const std::filesystem::path& raw_target_path,
   if (fd < 0) {
     return Error::make(ErrorDomain::Io, "TMP_OPEN_FAILED", "Failed to open temp file for atomic write");
   }
-  if (preserve_mode) {
-    (void)::fchmod(fd, existing_mode);
-  } else if (owner_only_0600) {
-    (void)::fchmod(fd, 0600);
-  }
   size_t written_total = 0;
   while (written_total < bytes.size()) {
     const ssize_t n = ::write(fd, bytes.data() + written_total, bytes.size() - written_total);
@@ -372,6 +376,21 @@ Result<void> writeFileAtomic(const std::filesystem::path& raw_target_path,
       return Error::make(ErrorDomain::Io, "WRITE_FAILED", "Failed writing temp file");
     }
     written_total += static_cast<size_t>(n);
+  }
+  // 写完内容后复核目标权限，缩小 lstat 与 rename 之间权限变化的窗口；fchmod 失败必须清理临时文件并报错。
+  if (!read_target_mode()) {
+    ::close(fd);
+    ::unlink(tmp_path.c_str());
+    return Error::make(ErrorDomain::Io, "ATOMIC_TARGET_SYMLINK",
+                       "Refusing to atomically replace a symbolic link");
+  }
+  if (preserve_mode || owner_only_0600) {
+    const mode_t final_mode = preserve_mode ? existing_mode : 0600;
+    if (::fchmod(fd, final_mode) != 0) {
+      ::close(fd);
+      ::unlink(tmp_path.c_str());
+      return Error::make(ErrorDomain::Io, "CHMOD_FAILED", "Failed to set permissions on temp file");
+    }
   }
   ::fsync(fd);
   ::close(fd);

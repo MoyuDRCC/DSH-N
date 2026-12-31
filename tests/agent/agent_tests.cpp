@@ -4212,6 +4212,26 @@ void testWorkspaceV3StorageAndRegistry() {
         "c:\\program files\\deepseek harness\\resources\\app", "C:\\Program Files\\DeepSeek Harness"));
     CHECK(!agent::insideInstallationDirectory(
         "C:\\Program Files\\DeepSeek Harness_backup\\app", "C:\\Program Files\\DeepSeek Harness"));
+    // 扩展/设备前缀写法与规范路径按同一 Windows 路径规则比较
+    CHECK(agent::insideInstallationDirectory(
+        "\\\\?\\C:\\Program Files\\DeepSeek Harness\\resources", "C:\\Program Files\\DeepSeek Harness"));
+    CHECK(agent::insideInstallationDirectory(
+        "\\\\.\\C:\\Program Files\\DeepSeek Harness\\resources", "C:\\Program Files\\DeepSeek Harness"));
+    CHECK(agent::insideInstallationDirectory(
+        "\\\\?\\UNC\\server\\share\\app", "\\\\server\\share"));
+    // 安装目录配置必须是 Windows 完全限定路径；空串表示未启用守卫
+    CHECK(agent::isValidInstallationDirectory(""));
+    CHECK(agent::isValidInstallationDirectory("C:\\Program Files\\DeepSeek Harness"));
+    CHECK(agent::isValidInstallationDirectory("D:/Apps/DeepSeek Harness/"));
+    CHECK(agent::isValidInstallationDirectory("\\\\server\\share\\DeepSeek Harness"));
+    CHECK(!agent::isValidInstallationDirectory("relative\\dir"));
+    CHECK(!agent::isValidInstallationDirectory("\\rooted"));
+    CHECK(!agent::isValidInstallationDirectory("/opt/dsh"));
+    CHECK(!agent::isValidInstallationDirectory("C:relative"));
+    CHECK(!agent::isValidInstallationDirectory("\\\\?\\C:\\Program Files\\DeepSeek Harness"));
+    CHECK(!agent::isValidInstallationDirectory("\\\\.\\C:\\Program Files\\DeepSeek Harness"));
+    CHECK(!agent::isValidInstallationDirectory("\\\\?\\UNC\\server\\share"));
+    CHECK(!agent::isValidInstallationDirectory("\\\\server"));
 #ifdef _WIN32
     TempDir h;
     const auto install = h.path / "install";
@@ -4234,6 +4254,22 @@ void testWorkspaceV3StorageAndRegistry() {
     CHECK(accepted.ok() && reg.create(u8(nested)).ok());  // 已存在的工作区不受守卫影响
     auto check = reg.checkResources({{agent::DirectoryResource{"dir", u8(nested)}}});
     CHECK(check.ok() && check.value().inside_installation_directory.size() == 1);
+    // \\?\ 长路径别名与符号链接别名：checkResources 按规范路径判定，与 create 的拒绝入口一致
+    const std::string long_nested = utf::wideToUtf8(L"\\\\?\\" + nested.wstring());
+    auto long_check = reg.checkResources({{agent::DirectoryResource{"dir", long_nested}}});
+    CHECK(long_check.ok() && long_check.value().inside_installation_directory.size() == 1);
+    CHECK(long_check.ok() && long_check.value().items.size() == 1 && long_check.value().items[0].path == long_nested);
+    auto long_create = reg.create(long_nested);
+    CHECK(long_create.ok() && accepted.ok() && long_create.value().id == accepted.value().id);
+    std::error_code link_ec;
+    const auto alias = h.path / "install-alias";
+    std::filesystem::create_directory_symlink(install, alias, link_ec);
+    if (!link_ec) {
+      auto alias_check = reg.checkResources({{agent::DirectoryResource{"dir", u8(alias)}}});
+      CHECK(alias_check.ok() && alias_check.value().inside_installation_directory.size() == 1);
+      auto alias_denied = reg.create(u8(alias));
+      CHECK(!alias_denied.ok() && alias_denied.error().code == "workspace/installation-directory");
+    }
     auto outside_ws = reg.create(u8(outside));
     CHECK(outside_ws.ok());
     if (accepted.ok()) {
@@ -4245,6 +4281,18 @@ void testWorkspaceV3StorageAndRegistry() {
       auto add_ok = reg.updateEnvironment(env_id, resources, true);
       CHECK(add_ok.ok() && add_ok.value().resources.size() == 2);
     }
+    // 非法安装目录配置：构造与 setter 都拒绝，新增本地目录 fail-closed；空值恢复为不启用守卫
+    agent::WorkspaceRegistry invalid_reg(h.path, {}, std::string("relative\\install"));
+    CHECK(!invalid_reg.open().ok());
+    auto bad_set = reg.setInstallationDirectory("\\\\?\\C:\\Program Files\\DeepSeek Harness");
+    CHECK(!bad_set.ok() && bad_set.error().code == "workspace/installation-directory-config-invalid");
+    const auto after_invalid = h.path / "after-invalid";
+    std::filesystem::create_directories(after_invalid);
+    auto closed = reg.create(u8(after_invalid));
+    CHECK(!closed.ok() && closed.error().code == "workspace/installation-directory-config-invalid");
+    auto closed_check = reg.checkResources({{agent::DirectoryResource{"dir", u8(after_invalid)}}});
+    CHECK(!closed_check.ok());
+    CHECK(reg.setInstallationDirectory("").ok());
 #endif
   }
 }
@@ -4404,6 +4452,13 @@ void testWorkspaceSessionDeletion() {
   auto creator_deleted = reg->deleteSession("creator");
   CHECK(creator_deleted.ok());
   CHECK(store->statSession("sub-of-creator").value().has_value() == false);
+  // 未被工作区/归档/置顶引用的会话删除：不写盘、不发布快照、不递增 revision。
+  const uint64_t orphan_rev = reg->snapshot()->revision;
+  const size_t orphan_changes = changes.size();
+  make_session("orphan", std::nullopt, std::nullopt);
+  auto orphan_deleted = reg->deleteSession("orphan");
+  CHECK(orphan_deleted.ok());
+  CHECK(reg->snapshot()->revision == orphan_rev && changes.size() == orphan_changes);
   stop_sub.reset();
   del_sub.reset();
   reg_sub.reset();
@@ -4412,6 +4467,54 @@ void testWorkspaceSessionDeletion() {
   CHECK(unbound.open().ok());
   auto unsupported = unbound.deleteSession("root");
   CHECK(!unsupported.ok() && unsupported.error().code == "WORKSPACE_SESSION_DELETE_UNSUPPORTED");
+  // 注册表落盘失败时不得发布未持久化的删除结果：快照、revision 与事件保持原样。
+  {
+    TempDir h3;
+    const auto dir3 = h3.path / "proj";
+    std::filesystem::create_directories(dir3);
+    const std::string cwd3 = utf::wideToUtf8(dir3.wstring());
+    auto store3 = std::make_shared<compat::SessionStore>(h3.path / "sessions");
+    auto bus3 = std::make_shared<EventBus>();
+    auto mgr3 = std::make_shared<agent::SessionManager>(store3, nullptr, nullptr, nullptr, bus3, 4);
+    agent::WorkspaceRegistry reg3(h3.path);
+    CHECK(reg3.open().ok());
+    reg3.bindSessionRuntime(store3, mgr3, bus3);
+    auto ws3 = reg3.create(cwd3, "W3");
+    CHECK(ws3.ok());
+    if (!ws3.ok()) return;
+    compat::SessionHeader hdr3;
+    hdr3.id = "save-fail-root";
+    hdr3.cwd = cwd3;
+    hdr3.created_at_ms = 1730000000000LL;
+    hdr3.is_seeded = false;
+    auto wh3 = store3->createSession(hdr3);
+    CHECK(wh3.ok());
+    if (wh3) wh3.value().close();
+    CHECK(reg3.attachSession(ws3.value().id, "save-fail-root").ok());
+    const auto storage = h3.path / "storages" / "workspace.json";
+    auto readFile = [](const std::filesystem::path& p) {
+      std::ifstream in(p, std::ios::binary);
+      std::ostringstream ss;
+      ss << in.rdbuf();
+      return ss.str();
+    };
+    const std::string persisted = readFile(storage);
+    const uint64_t rev = reg3.snapshot()->revision;
+    int events3 = 0;
+    auto sub3 = reg3.subscribe([&](const agent::DomainChange&) { ++events3; });
+    std::filesystem::permissions(storage, std::filesystem::perms::owner_read,
+                                 std::filesystem::perm_options::replace);
+    auto failed = reg3.deleteSession("save-fail-root");
+    CHECK(!failed.ok() && failed.error().code == "WORKSPACE_SESSION_DELETE_FAILED");
+    CHECK(failed.error().message.find("workspace registry save failed") != std::string::npos);
+    CHECK(reg3.snapshot()->revision == rev && events3 == 0);
+    CHECK(reg3.snapshot()->workspaces.at(ws3.value().id).session_ids ==
+          std::vector<std::string>({"save-fail-root"}));
+    CHECK(readFile(storage) == persisted);
+    std::filesystem::permissions(storage, std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::replace);
+    sub3.reset();
+  }
 }
 
 std::vector<std::string> schemaNames(const std::vector<dsh::llm::ToolSchema>& schemas) {

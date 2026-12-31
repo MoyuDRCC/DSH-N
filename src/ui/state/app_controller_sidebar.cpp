@@ -572,6 +572,8 @@ Result<void> AppController::saveWorkspaceEdit(const std::string& workspace_id, s
   if (wit == snap->workspaces.end())
     return Error::make(ErrorDomain::Format, "workspace-not-found", "workspace '" + workspace_id + "' not found");
   // 先校验并写入目录列表：安装目录守卫拒绝时，工作区名称与目录均保持原样。
+  std::vector<agent::DirectoryResource> previous_resources;
+  bool environment_changed = false;
   if (!folder_paths.empty()) {
     bool same = false;
     auto eit = snap->environments.find(wit->second.default_environment_id);
@@ -579,6 +581,8 @@ Result<void> AppController::saveWorkspaceEdit(const std::string& workspace_id, s
       same = eit->second.resources.size() == folder_paths.size();
       for (size_t i = 0; same && i < folder_paths.size(); ++i)
         same = eit->second.resources[i].kind == "dir" && eit->second.resources[i].path == folder_paths[i];
+      for (const auto& res : eit->second.resources)
+        previous_resources.push_back(agent::DirectoryResource{res.kind, res.path});
     }
     if (!same) {
       std::vector<agent::DirectoryResource> resources;
@@ -587,12 +591,25 @@ Result<void> AppController::saveWorkspaceEdit(const std::string& workspace_id, s
       auto updated = workspace_registry_->updateEnvironment(wit->second.default_environment_id, std::move(resources),
                                                            accept_installation_directory);
       if (!updated) return updated.error();
+      environment_changed = true;
     }
   }
   const std::string title_utf8 = utf::wideToUtf8(new_name);
   if (title_utf8 != wit->second.title) {
     auto renamed = workspace_registry_->rename(workspace_id, title_utf8);
-    if (!renamed) return renamed.error();
+    if (!renamed) {
+      // 改名失败时回滚已提交的目录列表，避免“目录已改、标题未改”的部分提交。
+      if (environment_changed) {
+        auto restored = workspace_registry_->updateEnvironment(wit->second.default_environment_id,
+                                                               previous_resources, true);
+        if (!restored) {
+          Error err = renamed.error();
+          err.message += "; failed to restore previous folders: " + restored.error().message;
+          return err;
+        }
+      }
+      return renamed.error();
+    }
   }
   refreshWorkspaceStateFromRegistry();
   bumpSidebarSearchRev();
@@ -759,13 +776,22 @@ void AppController::confirmInstallationDirectory() {
   const std::string mode_id = sidebar_action_modal_.target_id;
   const std::string group_id = sidebar_action_modal_.target_key;
   sidebar_action_modal_ = {};
+  pending_add_target_mode_.clear();
+  pending_add_target_group_.clear();
   if (path.empty()) { notifyUiChanged(); return; }
   if (!mode_id.empty()) {
     pending_add_target_mode_ = mode_id;
     pending_add_target_group_ = group_id;
   }
   auto added = addWorkspaceFolderChecked(path, true);
-  if (!added) { showSidebarToast(utf::utf8ToWide(added.error().message), ToastTone::Warning); notifyUiChanged(); return; }
+  if (!added) {
+    // 添加失败后丢弃待加入的分组上下文，避免之后普通添加误触发分组通知。
+    pending_add_target_mode_.clear();
+    pending_add_target_group_.clear();
+    showSidebarToast(utf::utf8ToWide(added.error().message), ToastTone::Warning);
+    notifyUiChanged();
+    return;
+  }
   createNewSessionInWorkspaceById(added.value());
 }
 

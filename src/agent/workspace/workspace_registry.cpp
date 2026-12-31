@@ -3,6 +3,7 @@
 #include "agent/agent_hooks.h"
 #include "agent/session_manager.h"
 #include "base/crypto.h"
+#include "base/log.h"
 #include "base/utf.h"
 #include "compat/paths.h"
 #include "compat/session_store.h"
@@ -101,6 +102,10 @@ bool parseWinPathKey(std::string_view raw, WinPathKey& out) {
   if (raw.empty()) return false;
   std::wstring s = utf::utf8ToWide(raw);
   for (auto& ch : s) ch = (ch == L'/') ? L'\\' : static_cast<wchar_t>(std::towlower(ch));
+  // 剥离扩展/设备前缀，使 \\?\C:\dir、\\.\C:\dir、\\?\UNC\server\share\dir 与规范路径可比
+  if (s.rfind(L"\\\\?\\unc\\", 0) == 0) s = L"\\\\" + s.substr(8);
+  else if (s.rfind(L"\\\\?\\", 0) == 0 || s.rfind(L"\\\\.\\", 0) == 0) s = s.substr(4);
+  out = {};
   size_t pos = 0; bool unc = false;
   if (s.size() >= 3 && s[1] == L':' && s[2] == L'\\' && std::iswalpha(s[0])) {
     out.root.assign(s, 0, 3); pos = 3;
@@ -137,12 +142,30 @@ bool insideInstallationDirectory(std::string_view path, std::string_view install
   return std::equal(base.parts.begin(), base.parts.end(), target.parts.begin());
 }
 
+bool isValidInstallationDirectory(std::string_view directory) {
+  if (directory.empty()) return true;
+  std::wstring s = utf::utf8ToWide(directory);
+  for (auto& ch : s) ch = (ch == L'/') ? L'\\' : static_cast<wchar_t>(std::towlower(ch));
+  // 配置只接受盘符或 UNC 完全限定路径，拒绝相对路径、根相对路径与扩展/设备前缀写法
+  if (s.rfind(L"\\\\?\\", 0) == 0 || s.rfind(L"\\\\.\\", 0) == 0) return false;
+  if (s.size() >= 3 && s[1] == L':' && s[2] == L'\\' && std::iswalpha(s[0])) return true;
+  WinPathKey key;
+  return s.size() >= 2 && s[0] == L'\\' && s[1] == L'\\' && parseWinPathKey(directory, key);
+}
+
 WorkspaceRegistry::WorkspaceRegistry(std::filesystem::path dsh_home, std::filesystem::path storages_root,
                                      std::optional<std::string> installation_directory)
     : sessions_root_(dsh_home / "sessions"),
       store_(storages_root.empty() ? dsh_home / "storages" : storages_root),
       snap_(std::make_shared<WorkspaceRegistrySnapshot>()),
-      installation_directory_(installation_directory.value_or(std::string{})) {}
+      installation_directory_(installation_directory.value_or(std::string{})) {
+  if (!installation_directory_.empty() && !isValidInstallationDirectory(installation_directory_)) {
+    installation_directory_error_ =
+        "installation directory must be a fully qualified Windows path: '" + installation_directory_ + "'";
+    DSH_LOG_ERROR("workspace", "invalid installation directory configuration rejected: " + installation_directory_);
+    installation_directory_.clear();
+  }
+}
 
 Workspace to_workspace(const compat::WorkspaceRecord& w) {
   Workspace out; out.id = w.id; out.title = w.title; out.default_environment_id = w.default_environment_id;
@@ -185,6 +208,8 @@ compat::WorkspaceSnapshot WorkspaceRegistry::fromSnapshot(const WorkspaceRegistr
 Result<void> WorkspaceRegistry::open() {
   std::lock_guard<std::mutex> lk(mu_);
   if (opened_) return Result<void>::success();
+  if (!installation_directory_error_.empty())
+    return regError("workspace/installation-directory-config-invalid", installation_directory_error_);
   compat::WorkspaceMigrationReport report;
   auto loaded = store_.load(&report);
   if (!loaded) return loaded.error();
@@ -535,6 +560,9 @@ Result<Workspace> WorkspaceRegistry::create(std::string path, std::optional<std:
   // rc.1：同主目录已有工作区时直接返回注册表顺序中的首个，不写盘也不改标题。
   auto existing = startingInLocked(canonical);
   if (!existing.empty()) return existing.front();
+  // 配置非法时无法判定目标是否位于安装目录，fail-closed 拒绝新增本地工作区
+  if (!installation_directory_error_.empty())
+    return regError("workspace/installation-directory-config-invalid", installation_directory_error_);
   if (!accept_installation_directory && !installation_directory_.empty() &&
       insideInstallationDirectory(canonical, installation_directory_)) {
     return regError("workspace/installation-directory",
@@ -698,10 +726,14 @@ Result<Environment> WorkspaceRegistry::updateEnvironment(std::string env_id, std
       bool ok = false; resolvedPath = canonicalDirOrError(req.path, ok);
       if (!ok) return regError("environment-resources-invalid", "new environment directory does not resolve to an existing directory: '" + req.path + "'");
     }
-    if (!existingPaths.contains(resolvedPath) && !accept_installation_directory &&
-        !installation_directory_.empty() && insideInstallationDirectory(resolvedPath, installation_directory_)) {
-      return regError("workspace/installation-directory",
-                      "\"" + resolvedPath + "\" is inside the installation directory, which an application update replaces");
+    if (!existingPaths.contains(resolvedPath)) {
+      if (!installation_directory_error_.empty())
+        return regError("workspace/installation-directory-config-invalid", installation_directory_error_);
+      if (!accept_installation_directory && !installation_directory_.empty() &&
+          insideInstallationDirectory(resolvedPath, installation_directory_)) {
+        return regError("workspace/installation-directory",
+                        "\"" + resolvedPath + "\" is inside the installation directory, which an application update replaces");
+      }
     }
     if (!seen.insert(resolvedPath).second)
       return regError("environment-resources-invalid", "environment resources repeat directory '" + resolvedPath + "'");
@@ -719,12 +751,24 @@ Result<Environment> WorkspaceRegistry::updateEnvironment(std::string env_id, std
 
 Result<ResourceCheck> WorkspaceRegistry::checkResources(const std::vector<DirectoryResource>& resources) {
   std::lock_guard<std::mutex> lk(mu_);
+  if (!installation_directory_error_.empty())
+    return regError("workspace/installation-directory-config-invalid", installation_directory_error_);
   ResourceCheck out;
   for (const auto& res : resources) {
     ResourceCheckItem item; item.path = res.path;
-    if (!installation_directory_.empty() && insideInstallationDirectory(res.path, installation_directory_))
-      out.inside_installation_directory.push_back(res.path);
-    if (startsWith(res.path, "ssh://")) { item.local = false; item.available = true; out.items.push_back(item); continue; }
+    const bool ssh = startsWith(res.path, "ssh://");
+    if (!ssh && !installation_directory_.empty()) {
+      // 与 create/updateEnvironment 一致：先规范化本地目录再判守卫（解析符号链接/junction 与长路径前缀）
+      std::string candidate = res.path;
+      if (res.kind == "dir" && !res.path.empty()) {
+        bool ok = false;
+        std::string canonical = canonicalDirOrError(res.path, ok);
+        if (ok) candidate = std::move(canonical);
+      }
+      if (insideInstallationDirectory(candidate, installation_directory_))
+        out.inside_installation_directory.push_back(res.path);
+    }
+    if (ssh) { item.local = false; item.available = true; out.items.push_back(item); continue; }
     bool available = false; std::error_code ec;
     if (res.kind == "dir" && !res.path.empty()) {
       const auto p = fsPath(res.path);
@@ -739,9 +783,19 @@ Result<ResourceCheck> WorkspaceRegistry::checkResources(const std::vector<Direct
   return out;
 }
 
-void WorkspaceRegistry::setInstallationDirectory(std::string directory) {
+Result<void> WorkspaceRegistry::setInstallationDirectory(std::string directory) {
   std::lock_guard<std::mutex> lk(mu_);
+  installation_directory_.clear();
+  installation_directory_error_.clear();
+  if (directory.empty()) return Result<void>::success();
+  if (!isValidInstallationDirectory(directory)) {
+    installation_directory_error_ =
+        "installation directory must be a fully qualified Windows path: '" + directory + "'";
+    DSH_LOG_ERROR("workspace", "invalid installation directory configuration rejected: " + directory);
+    return regError("workspace/installation-directory-config-invalid", installation_directory_error_);
+  }
   installation_directory_ = std::move(directory);
+  return Result<void>::success();
 }
 
 compat::WorkspaceSnapshot WorkspaceRegistry::compatSnapshot() const {
@@ -1021,16 +1075,24 @@ Result<std::vector<std::string>> WorkspaceRegistry::deleteSession(const std::str
     };
     erase_ids(next.archived_session_ids);
     erase_ids(next.pinned_session_ids);
-    for (const auto& sid : gone) known_session_ids_.erase(sid);
-    projected_dirty_ = true;
+    // 只有保存成功才把删除结果落到内存索引与快照；保存失败保留旧快照且不递增 revision。
+    auto forget_gone = [&]() {
+      for (const auto& sid : gone) known_session_ids_.erase(sid);
+      projected_dirty_ = true;
+    };
     if (changed) {
       if (auto wr = store_.save(next); !wr) {
         save_failed = true;
         save_failure = wr.error().message;
+      } else {
+        forget_gone();
+        change = DomainChange{"sessions", "delete", "", "", gone.front(), 0};
+        publishLocked(std::move(next), change, handlers);
       }
+    } else {
+      // 工作区/归档/置顶均未引用被删会话：不写盘、不发布快照、不递增 revision
+      forget_gone();
     }
-    change = DomainChange{"sessions", "delete", "", "", gone.front(), 0};
-    publishLocked(std::move(next), change, handlers);
     lk.unlock();
     emitHandlers(handlers, change);
   }

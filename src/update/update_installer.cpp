@@ -307,23 +307,26 @@ struct SwappedFileRecord {
   bool had_original = false;
 };
 
-void rollbackSingleFile(const SwappedFileRecord& rec) {
+// 回滚单个文件：移走新文件后把备份恢复回目标；返回是否完整恢复，失败时保留备份供下次恢复。
+bool rollbackSingleFile(const SwappedFileRecord& rec) {
   std::error_code ec;
   clearReadOnlyAttr(rec.target);
   for (int attempt = 0; attempt < 10; ++attempt) {
+    ec.clear();
     std::filesystem::remove(compat::toNativeLongPath(rec.target), ec);
     if (!ec) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
-  if (rec.had_original) {
-    clearReadOnlyAttr(rec.backup);
-    for (int attempt = 0; attempt < 10; ++attempt) {
-      ec.clear();
-      std::filesystem::rename(compat::toNativeLongPath(rec.backup), compat::toNativeLongPath(rec.target), ec);
-      if (!ec) break;
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
+  if (ec) return false;
+  if (!rec.had_original) return true;
+  clearReadOnlyAttr(rec.backup);
+  for (int attempt = 0; attempt < 10; ++attempt) {
+    ec.clear();
+    std::filesystem::rename(compat::toNativeLongPath(rec.backup), compat::toNativeLongPath(rec.target), ec);
+    if (!ec) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
+  return false;
 }
 
 // 便携版/Linux 原生自替换执行体：备份旧文件 -> 写入新文件 -> 失败完整回滚 -> 成功拉起新版本
@@ -392,12 +395,25 @@ int executePortableSelfUpdate(uint64_t wait_pid,
     SwappedFileRecord rec;
     rec.target = dst;
     rec.backup = bak;
+    // 上次更新回滚失败可能遗留备份：先把它恢复回目标，绝不删除仅存的原始文件。
+    {
+      std::error_code bak_ec;
+      const auto bak_st = std::filesystem::symlink_status(compat::toNativeLongPath(bak), bak_ec);
+      if (!bak_ec && std::filesystem::exists(bak_st)) {
+        rec.had_original = true;
+        if (!rollbackSingleFile(rec)) {
+          fail_code = "STALE_BACKUP_RESTORE_FAILED";
+          fail_msg = "Failed to restore stale update backup " + pathToUtf8(bak);
+          fail_path = dst;
+          break;
+        }
+      }
+    }
     const auto dst_st = std::filesystem::symlink_status(compat::toNativeLongPath(dst), ec);
     rec.had_original = !ec && std::filesystem::exists(dst_st);
 
     if (rec.had_original) {
       clearReadOnlyAttr(bak);
-      std::filesystem::remove(compat::toNativeLongPath(bak), ec);
       clearReadOnlyAttr(dst);
       ec.clear();
       // Windows 杀软/索引器可能在进程退出瞬间短时持锁，重试最多 3 秒
@@ -425,7 +441,10 @@ int executePortableSelfUpdate(uint64_t wait_pid,
       fail_code = "COPY_FAILED";
       fail_msg = ec.message();
       fail_path = dst;
-      rollbackSingleFile(rec);
+      if (!rollbackSingleFile(rec)) {
+        fail_msg += "; rollback failed for " + pathToUtf8(dst);
+        if (rec.had_original) fail_msg += " (original preserved at " + pathToUtf8(bak) + ")";
+      }
       break;
     }
 
@@ -440,7 +459,10 @@ int executePortableSelfUpdate(uint64_t wait_pid,
 
   if (!fail_code.empty()) {
     for (auto it = applied.rbegin(); it != applied.rend(); ++it) {
-      rollbackSingleFile(*it);
+      if (!rollbackSingleFile(*it)) {
+        fail_msg += "; rollback failed for " + pathToUtf8(it->target);
+        if (it->had_original) fail_msg += " (original preserved at " + pathToUtf8(it->backup) + ")";
+      }
     }
     writeInstallFailureRecord(error_file, version, fail_code, fail_msg, fail_path);
     if (relaunch) {

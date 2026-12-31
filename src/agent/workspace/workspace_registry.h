@@ -59,6 +59,8 @@ struct ResourceCheck {
 
 // 安装目录判断：按 Windows 路径规则比较（大小写不敏感、按路径分段、不读文件系统也不解析链接）
 bool insideInstallationDirectory(std::string_view path, std::string_view installation_directory);
+// 安装目录配置校验：空串表示未配置；非空必须是 Windows 完全限定路径（盘符或 UNC，不含 \\?\ 或 \\.\ 前缀）
+bool isValidInstallationDirectory(std::string_view directory);
 
 struct DomainChange {
   std::string kind;       // workspace / environment / sessions
@@ -102,8 +104,9 @@ class WorkspaceRegistry {
   Result<Environment> updateEnvironment(std::string env_id, std::vector<DirectoryResource> resources,
                                          bool accept_installation_directory = false);
   Result<ResourceCheck> checkResources(const std::vector<DirectoryResource>& resources);
-  // 配置应用更新会整体替换的安装目录；空串表示未配置（非 Windows 安装版 / 开发构建）
-  void setInstallationDirectory(std::string directory);
+  // 配置应用更新会整体替换的安装目录；空串表示未配置（非 Windows 安装版 / 开发构建）。
+  // 非法配置返回错误并使守卫对新增本地目录 fail-closed（拒绝），直到重新配置有效目录。
+  Result<void> setInstallationDirectory(std::string directory);
 
   // 绑定会话运行时（会话存储、会话管理器、事件总线），供永久删除编排使用。
   void bindSessionRuntime(std::shared_ptr<compat::SessionStore> store,
@@ -138,6 +141,7 @@ class WorkspaceRegistry {
   mutable std::shared_ptr<const WorkspaceRegistrySnapshot> projected_snap_;
   mutable bool projected_dirty_ = true;
   std::string installation_directory_;
+  std::string installation_directory_error_;  // 非空表示配置非法：依赖守卫的新增本地目录操作一律拒绝
   // 会话 header 索引：open 时载入既有会话，attach 时登记新会话；快照按此过滤已删除 sessionId。
   std::unordered_set<std::string> known_session_ids_;
   uint64_t next_subscription_id_ = 1;
