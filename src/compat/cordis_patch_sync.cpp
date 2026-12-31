@@ -149,14 +149,18 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
       std::clamp<int64_t>(cuaSharedInt64(cfg, "approval_timeout_ms", 30'000), 0, 2'147'483'647);
   // cua-windows 共享字段：UI 内部旧 snake 键与 camelCase 键归一后参与 dirty 判定
   const nlohmann::json cua_require_sys = cuaCfgJson(cfg, "requireSystemInputApproval", nullptr, true);
-  // 旧 agentPreset 字符串已迁移为预设显式映射；仅保留 false 的全量原始工具开关
-  auto cuaAgentPresetAll = [](const NativeUiConfig& c) {
+  // agentPreset：字符串保持程序运行时并原样写回，false 为全量原始工具开关，缺键不写
+  auto cuaAgentPresetValue = [](const NativeUiConfig& c) -> std::optional<nlohmann::json> {
     const auto* st = findPluginState(c, "computer-use");
-    if (!st || !st->config.is_object()) return false;
+    if (!st || !st->config.is_object()) return std::nullopt;
     auto it = st->config.find("agentPreset");
-    return it != st->config.end() && it->is_boolean() && !it->get<bool>();
+    if (it == st->config.end()) return std::nullopt;
+    if (it->is_string()) return *it;
+    if (it->is_boolean() && !it->get<bool>()) return nlohmann::json(false);
+    return std::nullopt;
   };
-  const bool cua_agent_preset_all = cuaAgentPresetAll(cfg);
+  const auto cua_agent_preset = cuaAgentPresetValue(cfg);
+  const auto cua_agent_preset_base = cuaAgentPresetValue(baseline);
   const nlohmann::json cua_recent_activity = cuaCfgJson(cfg, "recentActivityWindowMs", nullptr, 30'000);
   const nlohmann::json cua_max_app_matches = cuaCfgJson(cfg, "maxAppMatches", "max_app_matches", 20);
   const nlohmann::json cua_timeout = cuaCfgJson(cfg, "timeoutMs", "timeout_ms", 60'000);
@@ -183,7 +187,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
        cua_approval_timeout_ms !=
            std::clamp<int64_t>(cuaSharedInt64(baseline, "approval_timeout_ms", 30'000), 0, 2'147'483'647) ||
        cuaValChanged("requireSystemInputApproval", nullptr, true) ||
-       cua_agent_preset_all != cuaAgentPresetAll(baseline) ||
+       cua_agent_preset != cua_agent_preset_base ||
        cuaValChanged("recentActivityWindowMs", nullptr, 30'000) ||
        cuaValChanged("maxAppMatches", "max_app_matches", 20) ||
        cuaValChanged("timeoutMs", "timeout_ms", 60'000) ||
@@ -501,14 +505,29 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
                                                "defaultModel", dm_blk);
     }
     {
-      // allow_parent_model 仅在配置中显式存在时写回 YAML；缺失时保持既有键不动（不无条件删除）
-      const bool has_allow_parent = pc.contains("allow_parent_model") && pc["allow_parent_model"].is_boolean();
-      const std::string allow_parent_value =
-          has_allow_parent ? (pc["allow_parent_model"].get<bool>() ? "true" : "false") : std::string{};
-      any_changed |= yaml::patchSectionInPlace(lines,
-                                                {"subagent-model-selection-settings",
-                                                 "@deepseek-ai/dsh-tool-subagent/model-selection-settings",
-                                                 {{"allowParentModel", allow_parent_value, false, true, false}}});
+      // 内部布尔写 true/false；显式 null、或用户移除 baseline 中已有的布尔覆盖时删除 YAML 键；缺键且无覆盖不写
+      const auto* base_st = findPluginState(baseline, "subagent");
+      const bool baseline_has_allow_parent =
+          base_st && base_st->config.is_object() && base_st->config.contains("allow_parent_model") &&
+          base_st->config["allow_parent_model"].is_boolean();
+      yaml::SyncKv parent_kv;
+      parent_kv.key = "allowParentModel";
+      if (pc.contains("allow_parent_model") && pc["allow_parent_model"].is_boolean()) {
+        parent_kv.value = pc["allow_parent_model"].get<bool>() ? "true" : "false";
+        parent_kv.raw_literal = true;
+        parent_kv.is_default = false;
+        parent_kv.remove_when_default = false;
+      } else if ((pc.contains("allow_parent_model") && pc["allow_parent_model"].is_null()) ||
+                 baseline_has_allow_parent) {
+        parent_kv.is_default = true;
+        parent_kv.remove_when_default = true;
+      }
+      if (!parent_kv.value.empty() || parent_kv.remove_when_default) {
+        any_changed |= yaml::patchSectionInPlace(lines,
+                                                  {"subagent-model-selection-settings",
+                                                   "@deepseek-ai/dsh-tool-subagent/model-selection-settings",
+                                                   {parent_kv}});
+      }
     }
   }
 
@@ -855,13 +874,20 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
       entries.push_back(std::move(kv));
     };
     pushJsonScalar("requireSystemInputApproval", cua_require_sys, true);
-    {
+    if (cua_agent_preset.has_value()) {
       yaml::SyncKv agent_kv;
       agent_kv.key = "agentPreset";
-      agent_kv.value = "false";
-      agent_kv.raw_literal = true;
-      agent_kv.is_default = !cua_agent_preset_all;
-      agent_kv.remove_when_default = true;
+      if (cua_agent_preset->is_string()) {
+        agent_kv.value = cua_agent_preset->get<std::string>();
+        agent_kv.raw_literal = false;
+        agent_kv.is_default = false;
+        agent_kv.remove_when_default = false;
+      } else {
+        agent_kv.value = "false";
+        agent_kv.raw_literal = true;
+        agent_kv.is_default = false;
+        agent_kv.remove_when_default = true;
+      }
       entries.push_back(std::move(agent_kv));
     }
     pushJsonScalar("recentActivityWindowMs", cua_recent_activity, 30'000);

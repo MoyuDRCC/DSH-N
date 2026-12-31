@@ -38,6 +38,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
 
   // 先推进结构化轮次/步骤定位，再送入轨迹投影器
   if (ev.type == "turn/start") {
+    has_turn_start_ = true;
     skill_batch_human_indices_.clear();
     if (preset_commitment_ == compat::SessionPresetCommitment::Recorded) {
       preset_commitment_ = compat::SessionPresetCommitment::Started;
@@ -275,6 +276,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
   }
   if (ev.type == "request/header" && ev.data.is_object() &&
       ev.data.contains("header") && ev.data["header"].is_object()) {
+    has_request_header_ = true;
     const auto& hdr = ev.data["header"];
     const bool has_cfg_obj = hdr.contains("config") && hdr["config"].is_object();
     const nlohmann::json& cfg = has_cfg_obj ? hdr["config"] : hdr;
@@ -300,6 +302,10 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
         last_tools_json_ = hdr["tools"];
       }
     }
+    return;
+  }
+  if (ev.type == "request/header") {
+    has_request_header_ = true;
     return;
   }
 
@@ -548,6 +554,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       r.retry_event_ms = ev.time_ms;
       r.retry_state = ChatDisplayItem::RetryState::Scheduled;
       r.error_code = utf::utf8ToWide(err_code);
+      r.error_message = utf::utf8ToWide(err_msg);
       if (!formatted_err.empty()) r.body = formatted_err;
       retry_step_to_idx_[step_key] = it->second;
     } else {
@@ -564,6 +571,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       r.retry_event_ms = ev.time_ms;
       r.retry_state = ChatDisplayItem::RetryState::Scheduled;
       r.error_code = utf::utf8ToWide(err_code);
+      r.error_message = utf::utf8ToWide(err_msg);
       r.body = formatted_err;
       r.collapsed = true;
       const size_t ridx = raw_items_.size();

@@ -65,8 +65,22 @@ void ConfigMapper::applyCuaWindows(const OJson& obj, const ConfigSource& src) {
         put(rid + "." + k);
       }
     } else if (k == "agentPreset") {
-      // 旧的单预设字符串已迁移为内置预设显式映射（ptc 默认启用）；仅保留 false 的全量原始工具开关
-      if (v.is_boolean() && !v.get<bool>()) {
+      // 字符串原样保留（运行时仍启用程序运行时），但不再选择预设；仅 ptc 不提示迁移
+      if (v.is_string()) {
+        const std::string preset = v.get<std::string>();
+        ccfg["agentPreset"] = preset;
+        put(rid + "." + k);
+        if (preset != "ptc") {
+          const bool builtin = preset == "chat" || preset == "standard" || preset == "minimal";
+          std::string msg = "cua-windows.agentPreset '" + preset +
+                            "' no longer selects a preset; declare cuaExposedTool: \"cua\" on the target preset";
+          if (!builtin && !preset.empty()) {
+            msg += " or add presets/" + preset + ".json with cuaExposedTool: \"cua\"";
+          }
+          addDiagnostic(diags_, src, std::string(kConfigDiagRetiredFeature), rid + "." + k, std::move(msg));
+        }
+      } else if (v.is_boolean() && !v.get<bool>()) {
+        // false 仍表示仅提供原始工具的全量开关
         ccfg["agentPreset"] = false;
         put(rid + "." + k);
       } else {
@@ -315,9 +329,8 @@ void ConfigMapper::applyModelSelection(const OJson& obj, const ConfigSource& src
                                            v.get_ref<const std::string&>() == "null" ||
                                            v.get_ref<const std::string&>() == "~"));
       if (explicit_null) {
-        // null 视为缺省：移除已写入的配置键，但仍按 key 记录来源
-        pcfg.erase("allow_parent_model");
-        std::erase_if(sources_, [&](const ConfigSource& s) { return s.key == rid + "." + k; });
+        // 显式 null 保留为内部 null：运行时按旧语义处理，保存时据此删除 YAML 键
+        pcfg["allow_parent_model"] = nullptr;
         put(rid + "." + k);
       } else if (const auto b = asBool(v); b.has_value()) {
         // 仅 YAML 显式设置布尔值时才写入 JSON config，缺键保持旧配置语义

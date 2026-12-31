@@ -69,6 +69,9 @@ struct ScheduleDraftStore;
 struct ForkSessionDiskRequest;
 enum class ForkCutMode : uint8_t;
 
+// Chat/Legacy 设置保存错误：DefaultProtected 表示当前 Chat 为默认模式时拒绝关闭，SaveFailed 表示最新保存失败
+enum class ChatModeError : uint8_t { None, DefaultProtected, SaveFailed };
+
 // SSH 连接诊断日志条目（仅展示在连接弹窗中，不落盘会话日志，不发送给模型）
 struct SshModalLogLine {
   exec::ssh::SshProgressLogLevel level = exec::ssh::SshProgressLogLevel::Info;
@@ -235,6 +238,8 @@ public:
 
   const std::filesystem::path& dshHome() const noexcept { return dsh_home_; }
   const compat::NativeUiConfig& config() const noexcept { return config_; }
+  ChatModeError chatModeError() const noexcept { return chat_mode_error_; }
+  ChatModeError legacySaveError() const noexcept { return legacy_save_error_; }
   std::string defaultAgentPreset() const;
   std::string heroSelectedPreset() const;
   const std::string& activeSessionPreset() const noexcept { return active_session_preset_id_; }

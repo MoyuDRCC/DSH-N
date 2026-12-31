@@ -295,6 +295,8 @@ ProjectedSessionView SessionViewProjector::finish() {
   out.followed_environment_id = followed_environment_id_;
   out.permission_preset = permission_preset_;
   out.recorded_preset = recorded_preset_;
+  out.has_turn_start = has_turn_start_;
+  out.has_request_header = has_request_header_;
   out.preset_selectable = (preset_commitment_ != compat::SessionPresetCommitment::Started);
   out.active_provider = active_provider_;
   out.active_model = active_model_;

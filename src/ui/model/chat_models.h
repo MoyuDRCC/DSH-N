@@ -372,6 +372,9 @@ struct ChatDisplayItem {
   std::wstring tool_summary;
   std::wstring tool_summary_suffix;   // 不截断后缀（如 "+3 / ✓2"、"4KB"）
   std::wstring tool_error_summary;    // 失败且无退出码时的首行错误摘要
+  std::wstring tool_error_name;       // tool/result.error.name
+  std::wstring tool_error_code;       // tool/result.error.code（Auto 未执行判断的单一真源）
+  std::wstring tool_error_reason;     // tool/result.error.reason 原始未执行/失败理由（不翻译）
   std::wstring tool_file_path;
   size_t tool_line_start = 0;
   size_t tool_line_end = 0;
@@ -456,6 +459,7 @@ struct ChatDisplayItem {
   int retry_max = 0;
   int64_t retry_delay_ms = 0;
   std::wstring error_code;
+  std::wstring error_message;  // 原始失败诊断（不翻译；视图按失败码规则决定是否展示）
 
   // 轮末操作栏与交付物汇总（归属 TurnTail）
   int64_t turn_tokens = 0;
@@ -538,6 +542,8 @@ struct ProjectedSessionView {
   std::string permission_preset;        // permission/preset 或 sandbox/mode 投影出的会话级生效权限预设
   std::string recorded_preset;          // 会话头或 agent-preset/selected 记录的生效预设 ID
   bool preset_selectable = true;        // 未记录预设且未进入首轮（无 turn/start）时允许选择预设
+  bool has_turn_start = false;          // 会话是否出现过 turn/start（粘性）
+  bool has_request_header = false;      // 会话是否出现过 request/header（粘性）
   std::string active_provider;          // 会话级生效模型提供方（model/selection 或 request/header 投影）
   std::string active_model;             // 会话级生效模型 ID（model/selection 或 request/header 投影）
   std::string active_reasoning_effort;  // 会话级生效思考强度（model/selection 或 request/header 投影）

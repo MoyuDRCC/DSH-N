@@ -602,7 +602,18 @@ void AppController::setLegacyPresetsEnabled(bool enabled) {
 }
 
 void AppController::setChatModeEnabled(bool enabled) {
-  if (config_.chat_enabled.has_value() && *config_.chat_enabled == enabled) return;
+  // Chat 为当前默认时拒绝关闭，保持配置不变并返回默认保护错误
+  if (!enabled && defaultAgentPreset() == "chat") {
+    chat_mode_error_ = ChatModeError::DefaultProtected;
+    notifyUiChanged();
+    return;
+  }
+  const bool protected_cleared = chat_mode_error_ == ChatModeError::DefaultProtected;
+  if (protected_cleared) chat_mode_error_ = ChatModeError::None;
+  if (config_.chat_enabled.has_value() && *config_.chat_enabled == enabled) {
+    if (protected_cleared) notifyUiChanged();
+    return;
+  }
   config_.chat_enabled = enabled;
   if (!enabled && staged_preset_id_.value_or("") == "chat" && defaultAgentPreset() != "chat") {
     staged_preset_id_.reset();

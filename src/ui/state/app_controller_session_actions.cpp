@@ -131,13 +131,8 @@ void AppController::selectSession(const std::string& session_id) {
   active_session_origin_ = it->origin;
   active_session_recorded_preset_ =
       it->agent_preset.empty() ? std::nullopt : std::optional<std::string>(it->agent_preset);
-  // 打开未选定预设的历史会话（含导入对话）或聊天会话时自动启用聊天模式；显式关闭后不再触发。
-  // 会话不记录 requestHeader，以“无预设 + 已有轮次 + 非子会话”近似上游的导入对话判定。
-  if (!config_.chat_enabled.has_value() &&
-      ((it->agent_preset.empty() && !it->blank && it->origin.empty()) || it->agent_preset == "chat")) {
-    config_.chat_enabled = true;
-    persistConfigAsync();
-  }
+  active_has_turn_start_ = false;
+  active_has_request_header_ = false;
   active_session_preset_id_ = it->agent_preset.empty() ? defaultAgentPreset() : it->agent_preset;
   // 加载未完成前保守置 false，待真实日志投影完成后再显露输入框模式选择器，消除切会话闪烁
   active_session_preset_selectable_ = false;
@@ -515,6 +510,8 @@ void AppController::createNewSession() {
   pending_team_disable_session_id_.reset();
   active_session_origin_.clear();
   active_session_recorded_preset_.reset();
+  active_has_turn_start_ = false;
+  active_has_request_header_ = false;
   active_session_preset_selectable_ = true;
   active_side_conversation_ids_.clear();
   active_session_preset_id_ = defaultAgentPreset();

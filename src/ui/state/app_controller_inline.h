@@ -399,6 +399,10 @@ private:
   void rebuildModelAndEffortOptions();
   void syncScheduledItemsFromService();
   void persistConfigAsync();
+  void handleConfigSaveResult(bool ok,
+                              uint64_t generation,
+                              std::optional<bool> chat_enabled_snapshot,
+                              std::optional<bool> legacy_snapshot);
   void persistWorkspaceSnapshotAsync();
   void refreshWorkspaceStateFromRegistry();
   Result<std::string> resolveWorkspaceRef(const std::string& ref) const;
@@ -885,6 +889,14 @@ private:
   std::atomic<uint64_t> auxiliary_ui_version_{1};
   std::atomic<int> auxiliary_write_pending_{0};
   bool auxiliary_config_resave_needed_ = false;
+  uint64_t persist_generation_ = 0;
+  uint64_t last_saved_generation_ = 0;
+  std::optional<bool> last_saved_chat_enabled_;
+  std::optional<bool> last_saved_legacy_enabled_;
+  ChatModeError chat_mode_error_ = ChatModeError::None;
+  ChatModeError legacy_save_error_ = ChatModeError::None;
+  bool active_has_turn_start_ = false;
+  bool active_has_request_header_ = false;
   std::string shared_reload_error_;
 
   int crash_dump_count_ = 0;

@@ -198,6 +198,7 @@ void SessionViewProjector::feedSummaryEnvelope(const compat::SessionEventEnvelop
   }
 
   if (env.type == "turn/start") {
+    has_turn_start_ = true;
     continuation_.onTurnStart();
     if (preset_commitment_ == compat::SessionPresetCommitment::Recorded) {
       preset_commitment_ = compat::SessionPresetCommitment::Started;
@@ -270,6 +271,7 @@ void SessionViewProjector::feedSummaryEnvelope(const compat::SessionEventEnvelop
   }
 
   if (env.type == "request/header") {
+    has_request_header_ = true;
     const size_t tools_bytes = compat::SessionStore::peekRequestHeaderToolsBytes(env.data_raw);
     if (tools_bytes > 0) {
       tools_tokens_est_ = static_cast<int64_t>((tools_bytes + 3u) / 4u);
@@ -600,6 +602,8 @@ Result<SessionViewProjector::IndexedLoadResult> SessionViewProjector::projectInd
 
   // 将尾窗展示节点与精确锚点合并到全会话摘要视图中
   summary_view.items = std::move(tail_view.items);
+  summary_view.has_turn_start = summary_view.has_turn_start || tail_view.has_turn_start;
+  summary_view.has_request_header = summary_view.has_request_header || tail_view.has_request_header;
   summary_view.active_turn_start_ms = tail_view.active_turn_start_ms;
   summary_view.continuable_error_seq = tail_view.continuable_error_seq;
   if (summary_view.title.empty() && !tail_view.title.empty()) {

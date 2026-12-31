@@ -268,6 +268,8 @@ void AppController::cacheCurrentSessionTailSnapshot() {
   snap.plan_mode = plan_mode_;
   snap.recorded_preset = active_session_recorded_preset_.value_or("");
   snap.preset_selectable = active_session_preset_selectable_;
+  snap.has_turn_start = active_has_turn_start_;
+  snap.has_request_header = active_has_request_header_;
   snap.side_conversation_ids = active_side_conversation_ids_;
   snap.estimated_context_tokens = context_meter_.estimated_tokens;
   snap.reported_context_window = context_meter_.context_window;

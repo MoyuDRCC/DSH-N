@@ -423,6 +423,19 @@ void testSubagentModeAndSettledTitles() {
   CHECK(formatSubagentSettledTitle("future-reason", true) == L"Subagent run ended unexpectedly");
 }
 
+void testChatAutoEnableRule() {
+  // 未显式选择、未记录预设、已开轮次、无请求头且非隐藏子会话时才自动启用；rewind 继承历史可作为导入候选
+  CHECK(shouldAutoEnableChatOnProjection(false, true, true, false, ""));
+  CHECK(shouldAutoEnableChatOnProjection(false, true, true, false, "rewind"));
+  CHECK(!shouldAutoEnableChatOnProjection(false, true, true, false, "subagent"));
+  CHECK(!shouldAutoEnableChatOnProjection(false, true, true, false, "side"));
+  CHECK(!shouldAutoEnableChatOnProjection(false, false, true, false, ""));
+  CHECK(!shouldAutoEnableChatOnProjection(false, true, false, false, ""));
+  CHECK(!shouldAutoEnableChatOnProjection(false, true, true, true, ""));
+  // 显式启用/关闭（chat_enabled 已有值）均不得被自动判定覆盖
+  CHECK(!shouldAutoEnableChatOnProjection(true, true, true, false, ""));
+}
+
 }  // namespace
 
 int main() {
@@ -438,6 +451,7 @@ int main() {
   testEnvironmentPathBoundaries();
   testExternalSubagentInactive();
   testSubagentModeAndSettledTitles();
+  testChatAutoEnableRule();
   if (g_failures == 0) std::cout << "[PASS] Session panel rules tests passed!\n";
   return g_failures == 0 ? 0 : 1;
 }

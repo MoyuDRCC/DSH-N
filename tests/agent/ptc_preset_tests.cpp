@@ -385,11 +385,12 @@ void testAgentPresetsAndConfigSuite() {
   CHECK(sel_null.ok());
   if (sel_null.ok()) {
     const auto& scfg = sel_null.value().plugins.at("subagent").config;
-    CHECK(!scfg.contains("allow_parent_model"));
+    CHECK(scfg.contains("allow_parent_model"));
+    if (scfg.contains("allow_parent_model")) CHECK(scfg["allow_parent_model"].is_null());
     CHECK(cfg_store.lastResolution().sourceOf("subagent-model-selection-settings.allowParentModel") != nullptr);
   }
 
-  // 保存时 config 存在布尔值才回写 allowParentModel；后续缺键不得删除既有 YAML 键
+  // 保存时：布尔写 true/false；显式 null 或 baseline 有布尔而当前缺键都删除 YAML 键
   writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
             "- id: subagent-model-selection-settings\n  config:\n    enabled: true\n    allowParentModel: true\n");
   auto sync_sel_res = cfg_store.load();
@@ -408,8 +409,155 @@ void testAgentPresetsAndConfigSuite() {
     auto retain_sel = retain_sel_res.value();
     retain_sel.plugins["subagent"].config.erase("allow_parent_model");
     CHECK(cfg_store.save(retain_sel).ok());
-    CHECK(readText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml").find("allowParentModel: false") !=
+    CHECK(readText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml").find("allowParentModel") ==
           std::string::npos);
+  }
+
+  // 内部显式 null 来源存在时，保存其它字段删除 YAML 键
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: subagent-model-selection-settings\n  config:\n    enabled: true\n    allowParentModel: null\n");
+  auto null_del_res = cfg_store.load();
+  CHECK(null_del_res.ok());
+  if (null_del_res.ok()) {
+    CHECK(null_del_res.value().plugins.at("subagent").config["allow_parent_model"].is_null());
+    auto null_del = null_del_res.value();
+    null_del.plugins["subagent"].config["max_depth"] = 2;
+    CHECK(cfg_store.save(null_del).ok());
+    const auto yaml_text = readText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml");
+    CHECK(yaml_text.find("allowParentModel") == std::string::npos);
+    CHECK(yaml_text.find("maxDepth: 2") != std::string::npos);
+  }
+
+  // baseline 无键时保存其它字段不写 allowParentModel，重载仍为旧语义
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: subagent-model-selection-settings\n  config:\n    enabled: true\n");
+  auto no_key_res = cfg_store.load();
+  CHECK(no_key_res.ok());
+  if (no_key_res.ok()) {
+    CHECK(!no_key_res.value().plugins.at("subagent").config.contains("allow_parent_model"));
+    auto no_key = no_key_res.value();
+    no_key.plugins["subagent"].config["max_depth"] = 2;
+    CHECK(cfg_store.save(no_key).ok());
+    const auto yaml_text = readText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml");
+    CHECK(yaml_text.find("allowParentModel") == std::string::npos);
+    CHECK(yaml_text.find("maxDepth: 2") != std::string::npos);
+    auto no_key_reload = cfg_store.load();
+    CHECK(no_key_reload.ok());
+    if (no_key_reload.ok()) {
+      CHECK(!no_key_reload.value().plugins.at("subagent").config.contains("allow_parent_model"));
+    }
+  }
+
+  // CUA agentPreset：字符串原样保留并记录迁移诊断（自定义预设提示 presets/<id>.json）
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: cua-windows\n  config:\n    agentPreset: standard\n");
+  auto cua_string_res = cfg_store.load();
+  CHECK(cua_string_res.ok());
+  if (cua_string_res.ok()) {
+    const auto& ccfg = cua_string_res.value().plugins.at("computer-use").config;
+    CHECK(ccfg.contains("agentPreset") && ccfg["agentPreset"].is_string() &&
+          ccfg["agentPreset"].get<std::string>() == "standard");
+    CHECK(cfg_store.lastResolution().hasDiagnostic(dsh::compat::kConfigDiagRetiredFeature,
+                                                   "cua-windows.agentPreset"));
+    CHECK(cfg_store.lastResolution().sourceOf("cua-windows.agentPreset") != nullptr);
+    for (const auto& diag : cfg_store.lastResolution().diagnostics) {
+      if (diag.path == "cua-windows.agentPreset") {
+        CHECK(diag.message.find("presets/standard.json") == std::string::npos);
+      }
+    }
+  }
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: cua-windows\n  config:\n    agentPreset: my-mode\n");
+  auto cua_custom_res = cfg_store.load();
+  CHECK(cua_custom_res.ok());
+  if (cua_custom_res.ok()) {
+    CHECK(cua_custom_res.value().plugins.at("computer-use").config.value("agentPreset", std::string{}) == "my-mode");
+    CHECK(cfg_store.lastResolution().hasDiagnostic(dsh::compat::kConfigDiagRetiredFeature,
+                                                   "cua-windows.agentPreset"));
+    bool custom_hint = false;
+    for (const auto& diag : cfg_store.lastResolution().diagnostics) {
+      if (diag.path == "cua-windows.agentPreset" &&
+          diag.message.find("presets/my-mode.json") != std::string::npos) {
+        custom_hint = true;
+      }
+    }
+    CHECK(custom_hint);
+  }
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: cua-windows\n  config:\n    agentPreset: ptc\n");
+  auto cua_ptc_res = cfg_store.load();
+  CHECK(cua_ptc_res.ok());
+  if (cua_ptc_res.ok()) {
+    CHECK(cua_ptc_res.value().plugins.at("computer-use").config.value("agentPreset", std::string{}) == "ptc");
+    CHECK(!cfg_store.lastResolution().hasDiagnostic(dsh::compat::kConfigDiagRetiredFeature,
+                                                    "cua-windows.agentPreset"));
+    // 字符串值变化纳入 dirty 并写回新串
+    auto cua_changed = cua_ptc_res.value();
+    cua_changed.plugins["computer-use"].config["agentPreset"] = "standard";
+    CHECK(cfg_store.save(cua_changed).ok());
+    const auto yaml_text = readText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml");
+    CHECK(yaml_text.find("agentPreset: standard") != std::string::npos);
+  }
+
+  // CUA agentPreset=false 仍写布尔 false；sync 写回原字符串、只改其它字段或缺键均不删旧字符串
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: cua-windows\n  config:\n    agentPreset: false\n    maxDepth: 10\n");
+  auto cua_false_res = cfg_store.load();
+  CHECK(cua_false_res.ok());
+  if (cua_false_res.ok()) {
+    const auto& ccfg = cua_false_res.value().plugins.at("computer-use").config;
+    CHECK(ccfg.contains("agentPreset") && ccfg["agentPreset"].is_boolean() && !ccfg["agentPreset"].get<bool>());
+    auto cua_false = cua_false_res.value();
+    cua_false.plugins["computer-use"].config["max_depth"] = 30;
+    CHECK(cfg_store.save(cua_false).ok());
+    const auto yaml_text = readText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml");
+    CHECK(yaml_text.find("agentPreset: false") != std::string::npos);
+    auto cua_false_reload = cfg_store.load();
+    CHECK(cua_false_reload.ok());
+    if (cua_false_reload.ok()) {
+      const auto& rcfg = cua_false_reload.value().plugins.at("computer-use").config;
+      CHECK(rcfg.contains("agentPreset") && rcfg["agentPreset"].is_boolean() && !rcfg["agentPreset"].get<bool>());
+    }
+  }
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: cua-windows\n  config:\n    agentPreset: standard\n    maxDepth: 10\n");
+  auto cua_sync_res = cfg_store.load();
+  CHECK(cua_sync_res.ok());
+  if (cua_sync_res.ok()) {
+    auto cua_sync = cua_sync_res.value();
+    cua_sync.plugins["computer-use"].config["max_depth"] = 30;
+    CHECK(cfg_store.save(cua_sync).ok());
+    const auto yaml_text = readText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml");
+    CHECK(yaml_text.find("agentPreset: standard") != std::string::npos);
+    CHECK(yaml_text.find("maxDepth: 30") != std::string::npos);
+    auto cua_sync_reload = cfg_store.load();
+    CHECK(cua_sync_reload.ok());
+    if (cua_sync_reload.ok()) {
+      CHECK(cua_sync_reload.value().plugins.at("computer-use").config.value("agentPreset", std::string{}) ==
+            "standard");
+    }
+  }
+  auto cua_erase_res = cfg_store.load();
+  CHECK(cua_erase_res.ok());
+  if (cua_erase_res.ok()) {
+    auto cua_erase = cua_erase_res.value();
+    cua_erase.plugins["computer-use"].config.erase("agentPreset");
+    cua_erase.plugins["computer-use"].config["max_depth"] = 31;
+    CHECK(cfg_store.save(cua_erase).ok());
+    const auto yaml_text = readText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml");
+    CHECK(yaml_text.find("agentPreset: standard") != std::string::npos);
+    CHECK(yaml_text.find("maxDepth: 31") != std::string::npos);
+  }
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: cua-windows\n  config:\n    maxDepth: 10\n");
+  auto cua_missing_res = cfg_store.load();
+  CHECK(cua_missing_res.ok());
+  if (cua_missing_res.ok()) {
+    auto cua_missing = cua_missing_res.value();
+    cua_missing.plugins["computer-use"].config["agentPreset"] = false;
+    CHECK(cfg_store.save(cua_missing).ok());
+    const auto yaml_text = readText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml");
+    CHECK(yaml_text.find("agentPreset: false") != std::string::npos);
   }
   std::filesystem::remove(dsh_home / "profiles" / "desktop" / "cordis.patch.yml");
 

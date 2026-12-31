@@ -36,6 +36,16 @@ std::wstring formatTimestampLabel(int64_t epoch_ms, bool english);
 std::wstring formatTurnTriggerTitle(std::string_view kind, bool english);
 std::wstring formatSubagentSettledTitle(std::string_view stop_reason, bool english);
 
+// Chat 自动启用判定：未显式选择、未记录预设、已有轮次且从未发送请求头的非隐藏子会话才自动启用
+inline bool shouldAutoEnableChatOnProjection(bool chat_mode_selected,
+                                             bool recorded_preset_empty,
+                                             bool has_turn_start,
+                                             bool has_request_header,
+                                             std::string_view session_origin) noexcept {
+  return !chat_mode_selected && recorded_preset_empty && has_turn_start && !has_request_header &&
+         !compat::isHiddenChildOrigin(session_origin);
+}
+
 // 单遍无损流式会话投影器：
 // - 展示层与模型 Prompt Surface 解耦，压缩检查点原位渲染为交互摘要条，完整保留压缩前全部历史轮次；
 // - 委托 ToolCardProjector、ProcessGrouper 与 TrajectoryProjector 生成富工具卡片、两级折叠树与三级轨迹台账。
@@ -309,6 +319,8 @@ private:
   std::string followed_environment_id_;
   std::string permission_preset_;
   std::string recorded_preset_;
+  bool has_turn_start_ = false;
+  bool has_request_header_ = false;
   compat::SessionPresetCommitment preset_commitment_ = compat::SessionPresetCommitment::Unrecorded;
   std::vector<std::string> side_conversation_ids_;
 };

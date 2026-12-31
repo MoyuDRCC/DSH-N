@@ -613,16 +613,57 @@ void AppController::persistConfigAsync() {
   auto store = config_store_;
   auto strand_upd = strand_update_fields_;
   auto self = shared_from_this();
+  const uint64_t generation = ++persist_generation_;
   pending_config_saves_.fetch_add(1, std::memory_order_acq_rel);
-  persist_strand_->post([self, store, strand_upd, cfg_copy = std::move(cfg_copy)]() mutable {
+  persist_strand_->post([self, store, strand_upd, cfg_copy = std::move(cfg_copy), generation]() mutable {
     // 严格复用 persist_strand_ 已提交的最新更新渠道，杜绝设置保存与渠道切换并发覆写
     if (strand_upd && strand_upd->active) {
       cfg_copy.update_channel = strand_upd->channel;
       cfg_copy.update_channel_unlocked = strand_upd->unlocked;
     }
-    (void)store->save(cfg_copy);
+    const auto saved = store->save(cfg_copy);
+    const bool ok = saved.ok();
+    const auto chat_snapshot = cfg_copy.chat_enabled;
+    const auto legacy_snapshot = cfg_copy.legacy_enabled;
     self->pending_config_saves_.fetch_sub(1, std::memory_order_acq_rel);
+    self->postUi([self, ok, generation, chat_snapshot, legacy_snapshot]() {
+      self->handleConfigSaveResult(ok, generation, chat_snapshot, legacy_snapshot);
+    }, el::PostScope::Recompose);
   });
+}
+
+void AppController::handleConfigSaveResult(bool ok,
+                                            uint64_t generation,
+                                            std::optional<bool> chat_enabled_snapshot,
+                                            std::optional<bool> legacy_snapshot) {
+  // 成功结果按代次更新“最后成功保存值”，即使后续保存仍在途也要记录；错误只由最新代次的结果置/清
+  if (ok) {
+    if (generation > last_saved_generation_) {
+      last_saved_generation_ = generation;
+      last_saved_chat_enabled_ = chat_enabled_snapshot;
+      last_saved_legacy_enabled_ = legacy_snapshot;
+    }
+    if (generation != persist_generation_) return;
+    chat_mode_error_ = ChatModeError::None;
+    legacy_save_error_ = ChatModeError::None;
+    notifyUiChanged();
+    return;
+  }
+  // 旧代次的失败已被更新的保存意图覆盖，不再提示
+  if (generation != persist_generation_) return;
+  // 保存失败不回滚内存：当前值与最后一次成功保存值不同才置保存失败错误
+  bool error_changed = false;
+  if (config_.chat_enabled != last_saved_chat_enabled_ &&
+      chat_mode_error_ != ChatModeError::SaveFailed) {
+    chat_mode_error_ = ChatModeError::SaveFailed;
+    error_changed = true;
+  }
+  if (config_.legacy_enabled != last_saved_legacy_enabled_ &&
+      legacy_save_error_ != ChatModeError::SaveFailed) {
+    legacy_save_error_ = ChatModeError::SaveFailed;
+    error_changed = true;
+  }
+  if (error_changed) notifyUiChanged();
 }
 
 void AppController::persistWorkspaceSnapshotAsync() {
@@ -727,6 +768,8 @@ std::wstring AppController::welcomeNoticeMessage() const {
 }
 
 void AppController::loadPersistedUiState() {
+  last_saved_chat_enabled_ = config_.chat_enabled;
+  last_saved_legacy_enabled_ = config_.legacy_enabled;
   const auto path = dsh_home_ / "storages" / "ui_chat_state.json";
   std::error_code ec;
   if (!std::filesystem::exists(path, ec)) return;

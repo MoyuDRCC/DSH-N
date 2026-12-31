@@ -358,6 +358,8 @@ void AppController::applyProjectedSessionView(ProjectedSessionView&& view, uint6
     if (epoch < applied_projection_epoch_) return;
     applied_projection_epoch_ = epoch;
   }
+  // 触发判定需在 view 字段被移动前读取记录的预设
+  const bool view_recorded_preset_empty = view.recorded_preset.empty();
 
   // 记录变更前处于展开状态的 TurnProcess 与尚无 TurnProcess 的运行中轮次（供实时→完成自动收起联动复位内层展开态）
   std::unordered_set<uint64_t> prev_open_tps;
@@ -477,6 +479,16 @@ void AppController::applyProjectedSessionView(ProjectedSessionView&& view, uint6
                                   ? view.recorded_preset
                                   : defaultAgentPreset();
   active_side_conversation_ids_ = std::move(view.side_conversation_ids);
+  // 会话级粘性标志与现有状态 OR 合并，避免尾窗/增量视图把已为真的状态清零
+  active_has_turn_start_ = active_has_turn_start_ || view.has_turn_start;
+  active_has_request_header_ = active_has_request_header_ || view.has_request_header;
+  // 导入/历史未记录预设且已有轮次、无请求头、非隐藏子会话时自动启用 Chat；显式 false 不覆盖
+  if (shouldAutoEnableChatOnProjection(config_.chat_enabled.has_value(), view_recorded_preset_empty,
+                                       active_has_turn_start_, active_has_request_header_,
+                                       active_session_origin_)) {
+    config_.chat_enabled = true;
+    persistConfigAsync();
+  }
   if (!active_session_id_.empty() &&
       !pending_session_model_overrides_.contains(active_session_id_) &&
       !view.active_provider.empty() && !view.active_model.empty()) {
@@ -602,6 +614,9 @@ void AppController::applyIncrementalTurnTailView(ProjectedSessionView&& tail_vie
     }
     return;
   }
+
+  active_has_turn_start_ = active_has_turn_start_ || tail_view.has_turn_start;
+  active_has_request_header_ = active_has_request_header_ || tail_view.has_request_header;
 
   const size_t prefix_items = live_turn_prefix_.item_count;
   const size_t prefix_navs = live_turn_prefix_.nav_count;
