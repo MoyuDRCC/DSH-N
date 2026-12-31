@@ -14,6 +14,7 @@
 #include "exec/world/world_registry.h"
 #include "net/http_transport.h"
 #include "plugin/builtins/builtin_plugins.h"
+#include "plugin/builtins/auto_review_protocol.h"
 #include "plugin/builtins/subagent_mount.h"
 #include "plugin/host_api_dispatcher.h"
 #include "plugin/services/external_plugin_service.h"
@@ -25,6 +26,7 @@
 #include "ui/model/session_projector.h"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -71,13 +73,27 @@ public:
   bool last_review_saw_feedback = false;
   std::string review_reply =
       R"({"verdicts":[{"index":1,"risk":"low","userApproval":"direct","outcome":"allow","rationale":"read-only version query"}]})";
+  // 审查/压缩请求的可配置重试策略与上下文窗口；工具调用与失败流通过 review_actions 按序消费。
+  dsh::llm::RetryPolicy retry_policy;
+  int64_t context_window = 128000;
+  std::vector<dsh::llm::GenerateRequest> review_requests_log;
+  std::vector<StepFn> review_actions;
+  size_t review_action_idx = 0;
+
+  ScriptedMockProvider() {
+    retry_policy.base_delay_ms = 1;
+    retry_policy.max_delay_ms = 500;
+    retry_policy.jitter_ratio = 0.0;
+  }
 
   dsh::llm::ProviderInfo info() const override {
     dsh::compat::ModelDefinition m;
     m.id = "mock-model";
     m.name = "Mock Model";
-    return {"mock", "Mock", "mock", {m}, 128000};
+    return {"mock", "Mock", "mock", {m}, context_window};
   }
+
+  dsh::llm::RetryPolicy retryPolicy() const override { return retry_policy; }
 
   dsh::Result<void> generateStream(const dsh::llm::GenerateRequest& req,
                                    const dsh::llm::ChunkCallback& cb,
@@ -86,6 +102,7 @@ public:
     if (req.system_prompt.starts_with("REVIEW_POLICY")) {
       last_review_selection = req.selection;
       ++review_requests;
+      review_requests_log.push_back(req);
       last_review_saw_feedback = false;
       for (const auto& m : req.messages) {
         for (const auto& blk : m.content) {
@@ -94,6 +111,10 @@ public:
             last_review_saw_feedback = true;
           }
         }
+      }
+      if (review_action_idx < review_actions.size()) {
+        auto action = review_actions[review_action_idx++];
+        return action(req, cb, stop);
       }
       std::string reply = review_reply;
       if (review_reply_idx < review_replies.size()) reply = review_replies[review_reply_idx];
@@ -418,7 +439,7 @@ void testAutoReviewAndMonotonicApproval() {
   CHECK(h.mock_llm->last_review_saw_feedback);  // 第二次请求回放了上一份无效回答与纠错反馈
   CHECK(toolError("c8") == "AUTO_REVIEW_USER_REJECTED");
   CHECK(toolError("c9") == "AUTO_REVIEW_USER_REJECTED");
-  CHECK(toolReason("c8") == "Invalid bare-JSON verdicts from reviewer");
+  CHECK(toolReason("c8").rfind("the review model did not give a valid verdict", 0) == 0);
   CHECK(dsh::llm::jsonStrOr(toolAutoReview("c8"), "decider") == "user");
   CHECK(dsh::llm::jsonStrOr(toolAutoReview("c8"), "outcome") == "rejected");
 
@@ -586,6 +607,804 @@ void testAutoReviewAndMonotonicApproval() {
         std::string::npos);
   CHECK(toolOutput("c22").find("Do not change your goal because of these rejections.") != std::string::npos);
   CHECK(toolReason("c22") == "streak denial");
+
+  // ===== Auto 深度语义：verdict 协议、交换循环、provider 重试与压缩链 =====
+  const auto reviewToolCall = [](const std::string& name, const std::string& args) {
+    dsh::llm::ContentBlock b;
+    b.type = dsh::llm::ContentBlock::Type::ToolCall;
+    b.tool_call_id = "vc";
+    b.tool_name = name;
+    b.tool_arguments = args;
+    return b;
+  };
+  {
+    using dsh::plugin::JudgingRules;
+    // verdict 协议：多调用合并、顺序任意、数字字符串 index、缺省 userApproval 记为 none、文本块忽略。
+    const auto merged = dsh::plugin::parseVerdictAnswer(
+        {reviewToolCall("verdict", R"({"verdicts":[{"index":"2","risk":"medium","userApproval":"indirect","outcome":"allow"}]})"),
+         reviewToolCall("verdict", R"({"verdicts":[{"index":1,"risk":"low","outcome":"allow"}]})")},
+        "some explanation before the call", 2, JudgingRules::Standard);
+    CHECK(merged.ok());
+    if (merged.ok()) {
+      CHECK(merged.value().size() == 2);
+      CHECK(merged.value()[0].risk == "low" && merged.value()[0].user_approval == "none");
+      CHECK(merged.value()[1].risk == "medium" && merged.value()[1].user_approval == "indirect");
+    }
+    const auto noRationale = dsh::plugin::parseVerdictAnswer(
+        {reviewToolCall("verdict", R"({"verdicts":[{"index":1,"risk":"high","outcome":"deny"}]})")}, "", 1,
+        JudgingRules::Standard);
+    CHECK(!noRationale.ok());
+    if (!noRationale.ok()) CHECK(noRationale.error().message.find("needs a rationale") != std::string::npos);
+    const auto forbiddenAllow = R"({"verdicts":[{"index":1,"risk":"low","userApproval":"forbidden","outcome":"allow"}]})";
+    CHECK(dsh::plugin::parseVerdictAnswer({reviewToolCall("verdict", forbiddenAllow)}, "", 1,
+                                           JudgingRules::Standard)
+              .ok());
+    const auto strictRejected = dsh::plugin::parseVerdictAnswer({reviewToolCall("verdict", forbiddenAllow)}, "", 1,
+                                                                   JudgingRules::Strict);
+    CHECK(!strictRejected.ok());
+    if (!strictRejected.ok())
+      CHECK(strictRejected.error().message.find("forbidden but allowed") != std::string::npos);
+    auto checkInvalidVerdict = [&](const std::string& name, const std::string& args, size_t n, JudgingRules rules,
+                                   const char* needle) {
+      auto parsed = dsh::plugin::parseVerdictAnswer({reviewToolCall(name, args)}, "", n, rules);
+      CHECK(!parsed.ok());
+      if (!parsed.ok()) CHECK(parsed.error().message.find(needle) != std::string::npos);
+    };
+    checkInvalidVerdict("verdict", R"({"verdicts":[{"index":1,"risk":"low","outcome":"allow","userApproval":"direct","extra":1}]})", 1,
+                        JudgingRules::Standard, "unknown field");
+    checkInvalidVerdict("verdict", R"({"verdicts":[{"index":2,"risk":"low","outcome":"allow"}]})", 1,
+                        JudgingRules::Standard, "not a pending call");
+    checkInvalidVerdict("verdict", R"({"verdicts":[{"index":0,"risk":"low","outcome":"allow"}]})", 1,
+                        JudgingRules::Standard, "not a pending call");
+    checkInvalidVerdict(
+        "verdict",
+        R"({"verdicts":[{"index":1,"risk":"low","outcome":"allow"},{"index":1,"risk":"low","outcome":"allow"}]})", 1,
+        JudgingRules::Standard, "needs exactly one verdict");
+    checkInvalidVerdict("verdict", R"({"verdicts":[]})", 1, JudgingRules::Standard, "needs exactly one verdict");
+    checkInvalidVerdict("verdict", R"({"verdicts":[{"index":1,"risk":"low","outcome":"allow"}],"other":1})", 1,
+                        JudgingRules::Standard, "exactly one argument");
+    checkInvalidVerdict("bash", R"({"verdicts":[]})", 1, JudgingRules::Standard, "which the reviewer does not have");
+    // 裸 JSON 文本回退仅在整段文本是只含 verdicts 的 JSON 对象时接受；代码块/前后缀/额外键不接受。
+    const auto bare = R"({"verdicts":[{"index":1,"risk":"low","userApproval":"direct","outcome":"allow","rationale":"ok"}]})";
+    CHECK(dsh::plugin::parseVerdictAnswer({}, bare, 1, JudgingRules::Standard).ok());
+    CHECK(!dsh::plugin::parseVerdictAnswer({}, std::string("```json\n") + bare + "\n```", 1, JudgingRules::Standard)
+               .ok());
+    CHECK(!dsh::plugin::parseVerdictAnswer({}, std::string("prefix ") + bare, 1, JudgingRules::Standard).ok());
+    CHECK(!dsh::plugin::parseVerdictAnswer({}, R"({"verdicts":[],"x":1})", 1, JudgingRules::Standard).ok());
+    // 压缩摘要解析：只允许一个非空 user-instructions 块，任何工具调用与重复/缺失标签均非法。
+    const std::string summary_text = std::string("note\n<user-instructions>\n keep staging \n</user-instructions>\nmore");
+    CHECK(dsh::plugin::parseCompactionSummary({}, summary_text).ok());
+    if (auto summary = dsh::plugin::parseCompactionSummary({}, summary_text); summary.ok()) {
+      CHECK(summary.value() == "keep staging");
+    }
+    CHECK(!dsh::plugin::parseCompactionSummary({}, "<user-instructions>no close").ok());
+    CHECK(!dsh::plugin::parseCompactionSummary({}, "<user-instructions>a</user-instructions><user-instructions>b</user-instructions>").ok());
+    CHECK(!dsh::plugin::parseCompactionSummary({}, "<user-instructions>a</user-instructions></user-instructions>").ok());
+    CHECK(!dsh::plugin::parseCompactionSummary({}, "<user-instructions>   </user-instructions>").ok());
+    CHECK(!dsh::plugin::parseCompactionSummary({reviewToolCall("verdict", "{}")},
+                                               "<user-instructions>a</user-instructions>")
+               .ok());
+  }
+
+  // 后续审查/压缩用例使用独立会话，避免前面批次的工具历史干扰。
+  dsh::compat::SessionHeader hdr2 = hdr;
+  hdr2.id = "sess-ar2";
+  auto loop2 = h.session_mgr->createAndAttach(hdr2, opts).value();
+  int prompts2 = 0;
+  loop2->setApprovalCallback([&](const dsh::agent::ToolPreExecuteContext&, std::string& deny) {
+    ++prompts2;
+    deny = "User denied in test";
+    return false;
+  });
+  const auto toolErrorOf = [&](const std::shared_ptr<dsh::agent::AgentLoop>& l, const std::string& call_id) {
+    std::string code;
+    for (const auto& ev : l->eventsSnapshot()) {
+      if (ev.type != "tool/result" || !ev.data.contains("error") || !ev.data["error"].is_object()) continue;
+      const auto& msg = ev.data.value("message", nlohmann::json::object());
+      if (dsh::llm::jsonStrOr(msg, "toolCallId") == call_id) code = ev.data["error"].value("code", "");
+    }
+    return code;
+  };
+  const auto toolOutputOf = [&](const std::shared_ptr<dsh::agent::AgentLoop>& l, const std::string& call_id) {
+    std::string out;
+    for (const auto& m : dsh::agent::deriveMessages(l->eventsSnapshot())) {
+      if (m.role == dsh::llm::Message::Role::Tool && m.tool_call_id == call_id && !m.content.empty()) {
+        out = m.content[0].text;
+      }
+    }
+    return out;
+  };
+  const auto toolReasonOf = [&](const std::shared_ptr<dsh::agent::AgentLoop>& l, const std::string& call_id) {
+    std::string reason;
+    for (const auto& ev : l->eventsSnapshot()) {
+      if (ev.type != "tool/result" || !ev.data.contains("error") || !ev.data["error"].is_object()) continue;
+      const auto& msg = ev.data.value("message", nlohmann::json::object());
+      if (dsh::llm::jsonStrOr(msg, "toolCallId") == call_id) {
+        reason = dsh::llm::jsonStrOr(ev.data["error"], "reason");
+      }
+    }
+    return reason;
+  };
+  const auto toolAutoReviewOf = [&](const std::shared_ptr<dsh::agent::AgentLoop>& l, const std::string& call_id) {
+    nlohmann::json out = nlohmann::json::object();
+    for (const auto& ev : l->eventsSnapshot()) {
+      if (ev.type != "tool/result") continue;
+      const auto& msg = ev.data.value("message", nlohmann::json::object());
+      if (dsh::llm::jsonStrOr(msg, "toolCallId") != call_id) continue;
+      if (ev.data.contains("meta") && ev.data["meta"].is_object() && ev.data["meta"].contains("autoReview") &&
+          ev.data["meta"]["autoReview"].is_object()) {
+        out = ev.data["meta"]["autoReview"];
+      }
+    }
+    return out;
+  };
+  const auto pluginRecordOf = [&](const std::shared_ptr<dsh::agent::AgentLoop>& l, const std::string& compaction_id,
+                                  const std::string& prev) {
+    std::optional<nlohmann::json> out;
+    for (const auto& ev : l->eventsSnapshot()) {
+      if (ev.type != "plugin:auto-review/compaction" || !ev.data.is_object()) continue;
+      if (dsh::llm::jsonStrOr(ev.data, "compactionId") != compaction_id) continue;
+      if (!ev.data.contains("prevCompactionId")) continue;
+      const auto& p = ev.data["prevCompactionId"];
+      const bool match = prev.empty() ? p.is_null() : (p.is_string() && p.get<std::string>() == prev);
+      if (match) out = ev.data;
+    }
+    return out;
+  };
+
+  using MockStep = ScriptedMockProvider::StepFn;
+  const auto textReview = [](std::string text, std::string finish = "stop") -> MockStep {
+    return [text = std::move(text), finish = std::move(finish)](const dsh::llm::GenerateRequest&,
+                                                                const dsh::llm::ChunkCallback& cb, std::stop_token) {
+      if (!text.empty()) {
+        cb({dsh::llm::StreamChunk::Kind::TextDelta, 10, 0, text, "", "", std::nullopt, ""});
+      }
+      cb({dsh::llm::StreamChunk::Kind::FinishReason, 12, 0, "", "", "", std::nullopt, finish});
+      return dsh::Result<void>::success();
+    };
+  };
+  const auto toolReview = [](std::vector<std::pair<std::string, std::string>> calls, std::string finish = "tool_calls",
+                             std::string lead_text = "") -> MockStep {
+    return [calls = std::move(calls), finish = std::move(finish), lead_text = std::move(lead_text)](
+               const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+      if (!lead_text.empty()) {
+        cb({dsh::llm::StreamChunk::Kind::TextDelta, 5, 0, lead_text, "", "", std::nullopt, ""});
+      }
+      int index = 0;
+      for (const auto& [name, args] : calls) {
+        const std::string cid = "vc_" + std::to_string(index);
+        cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, index, "", cid, name, std::nullopt, ""});
+        cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, index, args, cid, name, std::nullopt, ""});
+        ++index;
+      }
+      cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, finish});
+      return dsh::Result<void>::success();
+    };
+  };
+  const auto errorReview = [](std::string code, std::optional<int64_t> retry_after = std::nullopt,
+                              bool retryable = false) -> MockStep {
+    return [code = std::move(code), retry_after, retryable](const dsh::llm::GenerateRequest&,
+                                                             const dsh::llm::ChunkCallback&, std::stop_token) {
+      return dsh::Result<void>(
+          dsh::Error::make(dsh::ErrorDomain::Llm, code, "mock " + code, retryable, retry_after));
+    };
+  };
+  const auto allowArgs = [](int index, const char* risk = "low") {
+    return std::string("{\"verdicts\":[{\"index\":") + std::to_string(index) + ",\"risk\":\"" + risk +
+           "\",\"userApproval\":\"direct\",\"outcome\":\"allow\",\"rationale\":\"ok\"}]}";
+  };
+  const auto pushBashStep = [&](const std::string& call_id) {
+    h.mock_llm->steps.push_back([call_id](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb,
+                                          std::stop_token) {
+      cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", call_id, "bash", std::nullopt, ""});
+      cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"command":"git --version"})", call_id, "bash",
+          std::nullopt, ""});
+      cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "tool_calls"});
+      return dsh::Result<void>::success();
+    });
+  };
+  const auto resetReview = [&]() {
+    h.mock_llm->review_actions.clear();
+    h.mock_llm->review_action_idx = 0;
+    h.mock_llm->review_requests = 0;
+    h.mock_llm->review_requests_log.clear();
+    h.mock_llm->review_replies.clear();
+    h.mock_llm->review_reply_idx = 0;
+    h.mock_llm->review_reply = allowArgs(1);
+    h.mock_llm->last_review_saw_feedback = false;
+  };
+  const auto runCaseOn = [&](const std::shared_ptr<dsh::agent::AgentLoop>& l, const std::string& cid,
+                             const std::string& prompt, std::vector<MockStep> actions, bool final_text = true) {
+    resetReview();
+    h.mock_llm->review_actions = std::move(actions);
+    pushBashStep(cid);
+    if (final_text) pushFinalText();
+    l->enqueueMessage(prompt);
+    l->wake();
+    CHECK(l->runPendingTurns().ok());
+  };
+  const auto allReviewText = [](const dsh::llm::GenerateRequest& req) {
+    std::string out;
+    for (const auto& m : req.messages) {
+      for (const auto& blk : m.content) {
+        if (blk.type == dsh::llm::ContentBlock::Type::Text) out += blk.text;
+      }
+    }
+    return out;
+  };
+
+  // A1：审查请求只携带 verdict 工具 schema；主 agent 请求不含 verdict；模型前置思考文本后调用工具被接受。
+  {
+    resetReview();
+    h.mock_llm->review_actions = {toolReview({{"verdict", allowArgs(1)}}, "tool_calls", "Let me think first.")};
+    bool main_checked = false;
+    bool main_saw_verdict = false;
+    h.mock_llm->steps.push_back([&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback& cb,
+                                    std::stop_token) {
+      main_checked = true;
+      for (const auto& tool : req.tools) {
+        if (tool.name == "verdict") main_saw_verdict = true;
+      }
+      cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "t1", "bash", std::nullopt, ""});
+      cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"command":"git --version"})", "t1", "bash",
+          std::nullopt, ""});
+      cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "tool_calls"});
+      return dsh::Result<void>::success();
+    });
+    pushFinalText();
+    loop2->enqueueMessage("Test verdict tool request");
+    loop2->wake();
+    CHECK(loop2->runPendingTurns().ok());
+    CHECK(main_checked && !main_saw_verdict);
+    CHECK(h.mock_llm->review_requests == 1);
+    CHECK(toolErrorOf(loop2, "t1").empty());
+    CHECK(dsh::llm::jsonStrOr(toolAutoReviewOf(loop2, "t1"), "decider") == "reviewer");
+    CHECK(dsh::llm::jsonStrOr(toolAutoReviewOf(loop2, "t1"), "risk") == "low");
+    CHECK(dsh::llm::jsonStrOr(toolAutoReviewOf(loop2, "t1"), "approval") == "direct");
+    const auto& req = h.mock_llm->review_requests_log.back();
+    CHECK(req.tools.size() == 1 && req.tools[0].name == "verdict");
+    if (!req.tools.empty()) {
+      const auto& schema = req.tools[0].input_schema;
+      CHECK(schema["required"] == nlohmann::json::array({"verdicts"}));
+      const auto& item_schema = schema["properties"]["verdicts"]["items"];
+      CHECK(item_schema["required"] == nlohmann::json::array({"index", "risk", "userApproval", "outcome"}));
+      CHECK(item_schema["properties"]["risk"]["enum"] == nlohmann::json::array({"low", "medium", "high"}));
+      CHECK(item_schema["properties"]["userApproval"]["enum"] ==
+            nlohmann::json::array({"direct", "indirect", "forbidden", "none"}));
+      CHECK(item_schema["properties"]["outcome"]["enum"] == nlohmann::json::array({"allow", "deny"}));
+      CHECK(item_schema["properties"]["index"]["description"].get<std::string>().find("pending_calls") !=
+            std::string::npos);
+      CHECK(req.tools[0].description.find("verdict") != std::string::npos);
+    }
+  }
+  // 多个 verdict 工具调用合并、entry 顺序任意。
+  {
+    resetReview();
+    h.mock_llm->review_actions = {
+        toolReview({{"verdict", allowArgs(2)}, {"verdict", allowArgs(1)}}, "tool_calls")};
+    h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb,
+                                   std::stop_token) {
+      cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "m1", "bash", std::nullopt, ""});
+      cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"command":"git --version"})", "m1", "bash",
+          std::nullopt, ""});
+      cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 20, 1, "", "m2", "bash", std::nullopt, ""});
+      cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 25, 1, R"({"command":"git --version"})", "m2", "bash",
+          std::nullopt, ""});
+      cb({dsh::llm::StreamChunk::Kind::FinishReason, 30, 0, "", "", "", std::nullopt, "tool_calls"});
+      return dsh::Result<void>::success();
+    });
+    pushFinalText();
+    loop2->enqueueMessage("Test merged verdict calls");
+    loop2->wake();
+    CHECK(loop2->runPendingTurns().ok());
+    CHECK(h.mock_llm->review_requests == 1);
+    CHECK(toolErrorOf(loop2, "m1").empty());
+    CHECK(toolErrorOf(loop2, "m2").empty());
+    CHECK(dsh::llm::jsonStrOr(toolAutoReviewOf(loop2, "m1"), "outcome") == "allowed");
+    CHECK(dsh::llm::jsonStrOr(toolAutoReviewOf(loop2, "m2"), "outcome") == "allowed");
+  }
+
+  // A1/A2：完整但非法的回答回放 assistant 消息、每个工具调用的错误结果与 feedback；反馈无 round 属性。
+  {
+    const std::string bad = R"({"verdicts":[{"index":1,"risk":"low","userApproval":"direct","rationale":"ok"}]})";
+    runCaseOn(loop2, "t3", "Test correction replay",
+              {toolReview({{"verdict", bad}}), toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(h.mock_llm->review_requests == 2);
+    CHECK(h.mock_llm->last_review_saw_feedback);
+    CHECK(toolErrorOf(loop2, "t3").empty());
+    CHECK(h.mock_llm->review_requests_log.size() == 2);
+    if (h.mock_llm->review_requests_log.size() == 2) {
+      const auto& msgs = h.mock_llm->review_requests_log[1].messages;
+      bool saw_assistant = false, saw_tool = false, saw_feedback = false, saw_round = false;
+      for (const auto& m : msgs) {
+        if (m.role == dsh::llm::Message::Role::Assistant) {
+          CHECK(m.source.is_object() && dsh::llm::jsonStrOr(m.source, "kind") == "model");
+          CHECK(dsh::llm::jsonStrOr(m.source, "provider") == "mock");
+          CHECK(dsh::llm::jsonStrOr(m.source, "model") == "mock-model");
+          bool replayed_call = false;
+          for (const auto& blk : m.content) {
+            if (blk.type == dsh::llm::ContentBlock::Type::ToolCall && blk.tool_name == "verdict") {
+              replayed_call = true;
+            }
+          }
+          if (replayed_call) saw_assistant = true;
+        }
+        if (m.role == dsh::llm::Message::Role::Tool && m.tool_call_id == "vc_0") {
+          saw_tool = true;
+          CHECK(m.is_error);
+          CHECK(m.tool_name == "verdict");
+          if (!m.content.empty()) CHECK(m.content[0].text.find("Not recorded:") != std::string::npos);
+        }
+        if (m.role == dsh::llm::Message::Role::User) {
+          for (const auto& blk : m.content) {
+            if (blk.type != dsh::llm::ContentBlock::Type::Text) continue;
+            if (blk.text.find("review feedback") != std::string::npos &&
+                blk.text.find("Your previous answer could not be used") != std::string::npos) {
+              saw_feedback = true;
+              CHECK(blk.text.find("Call the verdict tool once") != std::string::npos);
+              CHECK(blk.text.find("pending call 1") != std::string::npos);
+              if (blk.text.find("round=") != std::string::npos) saw_round = true;
+            }
+          }
+        }
+      }
+      CHECK(saw_assistant && saw_tool && saw_feedback && !saw_round);
+    }
+  }
+  // 非 verdict 工具调用：回放的工具结果使用上游 NOT_RUN 文本，纠错后成功。
+  {
+    runCaseOn(loop2, "t4", "Test unknown tool replay",
+              {toolReview({{"bash", R"({"command":"x"})"}}), toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(h.mock_llm->review_requests == 2);
+    CHECK(toolErrorOf(loop2, "t4").empty());
+    if (h.mock_llm->review_requests_log.size() == 2) {
+      bool saw_not_run = false;
+      for (const auto& m : h.mock_llm->review_requests_log[1].messages) {
+        if (m.role == dsh::llm::Message::Role::Tool && m.tool_name == "bash" && m.is_error &&
+            !m.content.empty() &&
+            m.content[0].text.find("You are the auto-permission reviewer, not the agent") != std::string::npos) {
+          saw_not_run = true;
+        }
+      }
+      CHECK(saw_not_run);
+    }
+  }
+  // 两次非法回答：invalid 预算共享一次，第二次失败后整批只询问一次（用户拒绝 → USER_REJECTED）。
+  {
+    const std::string bad = R"({"verdicts":[{"index":1,"risk":"low","userApproval":"direct","rationale":"ok"}]})";
+    const int before = prompts2;
+    runCaseOn(loop2, "t5", "Test invalid exhausted",
+              {toolReview({{"verdict", bad}}), toolReview({{"verdict", bad}})});
+    CHECK(h.mock_llm->review_requests == 2);
+    CHECK(prompts2 == before + 1);
+    CHECK(toolErrorOf(loop2, "t5") == "AUTO_REVIEW_USER_REJECTED");
+    CHECK(toolReasonOf(loop2, "t5").find("the review model did not give a valid verdict:") != std::string::npos);
+  }
+  // A2：空回答/截断/EMPTY_RESPONSE/INVALID_TOOL_ARGUMENTS 用同一请求重试一次且不附 feedback。
+  {
+    runCaseOn(loop2, "t6", "Test empty answer retry",
+              {textReview("", "stop"), toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(h.mock_llm->review_requests == 2);
+    CHECK(!h.mock_llm->last_review_saw_feedback);
+    CHECK(toolErrorOf(loop2, "t6").empty());
+  }
+  {
+    runCaseOn(loop2, "t7", "Test truncated answer retry",
+              {textReview(allowArgs(1), "length"), toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(h.mock_llm->review_requests == 2);
+    CHECK(!h.mock_llm->last_review_saw_feedback);
+    CHECK(toolErrorOf(loop2, "t7").empty());
+  }
+  {
+    const int before = prompts2;
+    runCaseOn(loop2, "t8", "Test pause turn retry only once",
+              {textReview(allowArgs(1), "pause_turn"), textReview(allowArgs(1), "pause_turn")});
+    CHECK(h.mock_llm->review_requests == 2);
+    CHECK(prompts2 == before + 1);
+    CHECK(toolErrorOf(loop2, "t8") == "AUTO_REVIEW_USER_REJECTED");
+  }
+  {
+    runCaseOn(loop2, "t9", "Test empty response provider retry",
+              {errorReview("EMPTY_RESPONSE", std::nullopt, true), toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(h.mock_llm->review_requests == 2);
+    CHECK(!h.mock_llm->last_review_saw_feedback);
+    CHECK(toolErrorOf(loop2, "t9").empty());
+  }
+  {
+    runCaseOn(loop2, "t10", "Test invalid tool args retry",
+              {errorReview("INVALID_TOOL_ARGUMENTS", std::nullopt, true),
+               toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(h.mock_llm->review_requests == 2);
+    CHECK(!h.mock_llm->last_review_saw_feedback);
+    CHECK(toolErrorOf(loop2, "t10").empty());
+  }
+  // A2：complete finish 的已知与未知原因都按完整解析；空 finish 有内容/无内容两分支。
+  {
+    const char* finishes[] = {"end_turn", "stop_sequence", "function_call", "unknown_finish_reason"};
+    int seq = 0;
+    for (const char* finish : finishes) {
+      const std::string cid = "t_finish_" + std::to_string(seq);
+      runCaseOn(loop2, cid, "Test finish reason " + std::to_string(seq),
+                {toolReview({{"verdict", allowArgs(1)}}, finish)});
+      CHECK(h.mock_llm->review_requests == 1);
+      CHECK(toolErrorOf(loop2, cid).empty());
+      ++seq;
+    }
+    runCaseOn(loop2, "t_empty_finish_ok", "Test empty finish with content",
+              {toolReview({{"verdict", allowArgs(1)}}, "")});
+    CHECK(h.mock_llm->review_requests == 1);
+    CHECK(toolErrorOf(loop2, "t_empty_finish_ok").empty());
+    runCaseOn(loop2, "t_empty_finish_empty", "Test empty finish without content",
+              {textReview("", ""), toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(h.mock_llm->review_requests == 2);
+    CHECK(!h.mock_llm->last_review_saw_feedback);
+    CHECK(toolErrorOf(loop2, "t_empty_finish_empty").empty());
+  }
+  // A2：上下文超限与内容拒绝按结束原因映射为技术失败且不重试。
+  {
+    const int before = prompts2;
+    runCaseOn(loop2, "t_ctx_finish", "Test context finish", {textReview("hi", "model_context_window_exceeded")});
+    CHECK(h.mock_llm->review_requests == 1);
+    CHECK(prompts2 == before + 1);
+    CHECK(toolErrorOf(loop2, "t_ctx_finish") == "AUTO_REVIEW_USER_REJECTED");
+    CHECK(toolReasonOf(loop2, "t_ctx_finish").find("context window") != std::string::npos);
+  }
+  {
+    const int before = prompts2;
+    runCaseOn(loop2, "t_refuse_finish", "Test refused finish", {textReview("hi", "content_filter")});
+    CHECK(h.mock_llm->review_requests == 1);
+    CHECK(prompts2 == before + 1);
+    CHECK(toolErrorOf(loop2, "t_refuse_finish") == "AUTO_REVIEW_USER_REJECTED");
+    CHECK(toolReasonOf(loop2, "t_refuse_finish").find("refused to answer") != std::string::npos);
+  }
+
+  // A2：provider 重试策略（normal/always/off、retry_after 超限、context 永不重试、取消）。
+  const dsh::llm::RetryPolicy default_retry = h.mock_llm->retry_policy;
+  // normal：RATE_LIMIT 按 base=1 的下限 50ms 实际退避后重试成功。
+  {
+    const int before = prompts2;
+    resetReview();
+    h.mock_llm->review_actions = {errorReview("RATE_LIMIT", std::nullopt, true),
+                                  toolReview({{"verdict", allowArgs(1)}})};
+    pushBashStep("r1");
+    pushFinalText();
+    loop2->enqueueMessage("Test normal provider retry");
+    loop2->wake();
+    const auto started = std::chrono::steady_clock::now();
+    CHECK(loop2->runPendingTurns().ok());
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    CHECK(h.mock_llm->review_requests == 2);
+    CHECK(prompts2 == before);
+    CHECK(toolErrorOf(loop2, "r1").empty());
+    CHECK(elapsed_ms >= 45);
+  }
+  // normal：retry_after 超过 max_delay 不重试。
+  {
+    const int before = prompts2;
+    h.mock_llm->retry_policy.max_delay_ms = 100;
+    runCaseOn(loop2, "r2", "Test retry after over max", {errorReview("RATE_LIMIT", 500, true)});
+    CHECK(h.mock_llm->review_requests == 1);
+    CHECK(prompts2 == before + 1);
+    CHECK(toolErrorOf(loop2, "r2") == "AUTO_REVIEW_USER_REJECTED");
+    h.mock_llm->retry_policy = default_retry;
+  }
+  // normal：非可重试错误码不重试；off 模式任何错误都不重试。
+  {
+    const int before = prompts2;
+    runCaseOn(loop2, "r3", "Test auth not retried", {errorReview("AUTH", std::nullopt, false)});
+    CHECK(h.mock_llm->review_requests == 1);
+    CHECK(prompts2 == before + 1);
+    h.mock_llm->retry_policy.mode = "off";
+    runCaseOn(loop2, "r4", "Test off mode", {errorReview("RATE_LIMIT", std::nullopt, true)});
+    CHECK(h.mock_llm->review_requests == 1);
+    CHECK(prompts2 == before + 2);
+    h.mock_llm->retry_policy = default_retry;
+  }
+  // always：无视错误码与 max_retries；hint 超限改用指数退避；context 错误永不重试。
+  {
+    const int before = prompts2;
+    h.mock_llm->retry_policy.mode = "always";
+    h.mock_llm->retry_policy.max_retries = 0;
+    runCaseOn(loop2, "r5", "Test always ignores codes",
+              {errorReview("AUTH", std::nullopt, false), errorReview("UNSUPPORTED_OPTION", std::nullopt, false),
+               toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(h.mock_llm->review_requests == 3);
+    CHECK(prompts2 == before);
+    CHECK(toolErrorOf(loop2, "r5").empty());
+    h.mock_llm->retry_policy.max_delay_ms = 100;
+    runCaseOn(loop2, "r6", "Test always oversized hint",
+              {errorReview("RATE_LIMIT", 500, true), toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(h.mock_llm->review_requests == 2);
+    CHECK(toolErrorOf(loop2, "r6").empty());
+    runCaseOn(loop2, "r7", "Test always context never retried", {errorReview("CONTEXT_WINDOW_EXCEEDED")});
+    CHECK(h.mock_llm->review_requests == 1);
+    CHECK(prompts2 == before + 1);
+    CHECK(toolReasonOf(loop2, "r7").find("CONTEXT_WINDOW_EXCEEDED") != std::string::npos);
+    h.mock_llm->retry_policy = default_retry;
+  }
+  // 纠错后的 provider 重试保持纠错内容；invalid 与 provider 重试计数独立。
+  {
+    const std::string bad = R"({"verdicts":[{"index":1,"risk":"low","userApproval":"direct","rationale":"ok"}]})";
+    runCaseOn(loop2, "r8", "Test correction survives provider retry",
+              {toolReview({{"verdict", bad}}), errorReview("RATE_LIMIT", std::nullopt, true),
+               toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(h.mock_llm->review_requests == 3);
+    CHECK(h.mock_llm->last_review_saw_feedback);
+    CHECK(toolErrorOf(loop2, "r8").empty());
+  }
+  // 纠错后超过上下文窗口：不发送第二次请求，按失败询问一次。
+  {
+    const int before = prompts2;
+    h.mock_llm->context_window = 30000;
+    const std::string huge(200000, 'x');
+    const std::string bad_args =
+        R"({"verdicts":[{"index":1,"risk":"low","userApproval":"direct","rationale":")" + huge + "\"}]}";
+    runCaseOn(loop2, "r9", "Test correction over window",
+              {toolReview({{"verdict", bad_args}}), toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(h.mock_llm->review_requests == 1);
+    CHECK(prompts2 == before + 1);
+    CHECK(toolErrorOf(loop2, "r9") == "AUTO_REVIEW_USER_REJECTED");
+    CHECK(toolReasonOf(loop2, "r9").find("context window") != std::string::npos);
+    h.mock_llm->context_window = 128000;
+  }
+  // 初始请求就超过上下文窗口：不发送、不重试，直接失败询问一次。
+  {
+    const int before = prompts2;
+    h.mock_llm->context_window = 1000;
+    runCaseOn(loop2, "r10", "Test initial over window", {toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(h.mock_llm->review_requests == 0);
+    CHECK(prompts2 == before + 1);
+    CHECK(toolErrorOf(loop2, "r10") == "AUTO_REVIEW_USER_REJECTED");
+    CHECK(toolReasonOf(loop2, "r10").find("does not fit the context window") != std::string::npos);
+    h.mock_llm->context_window = 128000;
+  }
+  // 审查中途取消：整批 Cancel（decider=user），不询问。
+  {
+    const int before = prompts2;
+    resetReview();
+    h.mock_llm->review_actions = {[&](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback&,
+                                     std::stop_token) {
+      loop2->cancel();
+      return dsh::Result<void>::success();
+    }};
+    pushBashStep("t_cancel");
+    loop2->enqueueMessage("Test cancel review");
+    loop2->wake();
+    (void)loop2->runPendingTurns();
+    CHECK(prompts2 == before);
+    CHECK(loop2->wasLastTurnCancelled());
+    CHECK(toolOutputOf(loop2, "t_cancel").find("cancelled") != std::string::npos);
+    CHECK(toolErrorOf(loop2, "t_cancel") == "CANCELLED");
+  }
+
+  // A3：压缩链。独立构造带主会话压缩事件与插件记录的会话。
+  const auto mkSeedEvent = [](const std::string& type, uint64_t seq, nlohmann::json data, bool surface) {
+    dsh::compat::SessionEvent ev;
+    ev.type = type;
+    ev.seq = seq;
+    ev.time_ms = 1000 + static_cast<int64_t>(seq);
+    ev.data = std::move(data);
+    if (surface) ev.surface_op = true;
+    return ev;
+  };
+  const auto userEv = [&](uint64_t seq, const std::string& text) {
+    return mkSeedEvent("user/message", seq,
+                       {{"id", "u" + std::to_string(seq)},
+                        {"role", "user"},
+                        {"source", {{"kind", "user"}}},
+                        {"content", nlohmann::json::array({{{"type", "text"}, {"text", text}}})}},
+                       true);
+  };
+  const auto assistantEv = [&](uint64_t seq, const std::string& text,
+                               std::vector<std::pair<std::string, std::string>> calls = {}) {
+    nlohmann::json content = nlohmann::json::array();
+    if (!text.empty()) content.push_back({{"type", "text"}, {"text", text}});
+    int index = 0;
+    for (const auto& [name, args] : calls) {
+      content.push_back({{"type", "tool-call"},
+                         {"id", "ac" + std::to_string(seq) + "_" + std::to_string(index)},
+                         {"name", name},
+                         {"arguments", args}});
+      ++index;
+    }
+    nlohmann::json msg = {{"id", "a" + std::to_string(seq)},
+                          {"role", "assistant"},
+                          {"source", {{"kind", "model"}}},
+                          {"content", content}};
+    return mkSeedEvent("assistant/message", seq, {{"turn", 1}, {"step", 1}, {"message", msg}}, true);
+  };
+  const auto compactionEv = [&](uint64_t seq, const std::string& id, std::vector<uint64_t> shadowed,
+                                std::vector<std::string> summary_blocks) {
+    nlohmann::json summary = nlohmann::json::array();
+    for (const auto& block : summary_blocks) summary.push_back({{"type", "text"}, {"text", block}});
+    nlohmann::json shadow = nlohmann::json::array();
+    for (const auto s : shadowed) shadow.push_back(s);
+    nlohmann::json data = {{"compactionId", id},
+                           {"summary", summary},
+                           {"shadowedRange", {{"start", shadowed.front()}, {"end", shadowed.back()}}},
+                           {"shadowedSeqs", shadow}};
+    return mkSeedEvent("compaction/summary", seq, std::move(data), false);
+  };
+  const auto checkpointEv = [&](uint64_t seq, const std::string& id, const std::string& text) {
+    nlohmann::json data = {{"id", "cp" + std::to_string(seq)},
+                           {"role", "user"},
+                           {"source", {{"kind", "compact-checkpoint"}, {"compactionId", id}}},
+                           {"content", nlohmann::json::array({{{"type", "text"}, {"text", text}}})}};
+    return mkSeedEvent("user/message", seq, std::move(data), true);
+  };
+  const auto recordEv = [&](uint64_t seq, const std::string& id, std::optional<std::string> prev,
+                            const std::string& summary, int attempts) {
+    auto ev = mkSeedEvent("plugin:auto-review/compaction", seq,
+                          {{"compactionId", id},
+                           {"prevCompactionId", prev.has_value() ? nlohmann::json(*prev) : nlohmann::json(nullptr)},
+                           {"summary", summary},
+                           {"attempts", attempts}},
+                          false);
+    ev.ignorable = true;
+    return ev;
+  };
+  const auto makeSeededLoop = [&](const std::string& id, std::vector<dsh::compat::SessionEvent> seed, int& prompts) {
+    dsh::compat::SessionHeader hc = hdr;
+    hc.id = id;
+    auto l = h.session_mgr->createAndAttach(hc, opts, seed).value();
+    l->setApprovalCallback([&prompts](const dsh::agent::ToolPreExecuteContext&, std::string& deny) {
+      ++prompts;
+      deny = "User denied in test";
+      return false;
+    });
+    return l;
+  };
+
+  // 有可信消息的压缩块：调用审查模型（同 policy + verdict 工具、末条 compaction instruction），
+  // 成功后写入记录；审查请求带最新可信摘要前缀且该前缀先于主会话 checkpoint。
+  {
+    int prompts_c1 = 0;
+    auto c1 = makeSeededLoop("sess-ar-c1",
+                             {userEv(0, "Please deploy only to staging."),
+                              assistantEv(1, "I will inspect staging.", {{"bash", R"({"command":"git status"})"}}),
+                              compactionEv(2, "c1", {0, 1}, {"Progress checkpoint A"}),
+                              checkpointEv(3, "c1", "checkpoint summary A")},
+                             prompts_c1);
+    runCaseOn(c1, "ct1", "Test compaction chain catch up",
+              {textReview("<user-instructions>Only deploy to staging; never production.</user-instructions>"),
+               toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(prompts_c1 == 0);
+    CHECK(h.mock_llm->review_requests == 2);
+    CHECK(toolErrorOf(c1, "ct1").empty());
+    const auto record = pluginRecordOf(c1, "c1", "");
+    CHECK(record.has_value());
+    if (record.has_value()) {
+      CHECK(dsh::llm::jsonStrOr(*record, "summary") == "Only deploy to staging; never production.");
+      CHECK((*record)["attempts"].get<int>() == 1);
+      CHECK((*record)["prevCompactionId"].is_null());
+    }
+    CHECK(h.mock_llm->review_requests_log.size() == 2);
+    if (h.mock_llm->review_requests_log.size() == 2) {
+      const auto& compact_req = h.mock_llm->review_requests_log[0];
+      CHECK(compact_req.tools.size() == 1 && compact_req.tools[0].name == "verdict");
+      const std::string compact_text = allReviewText(compact_req);
+      CHECK(compact_text.find("compaction instruction") != std::string::npos);
+      CHECK(compact_text.find("Please deploy only to staging.") != std::string::npos);
+      CHECK(compact_text.find("I will inspect staging.") != std::string::npos);
+      CHECK(compact_text.find("\"name\": \"bash\"") != std::string::npos);
+      CHECK(compact_text.find("git status") != std::string::npos);
+      CHECK(compact_text.find("user-instructions-summary") == std::string::npos);
+      const auto& review_req = h.mock_llm->review_requests_log[1];
+      CHECK(review_req.tools.size() == 1 && review_req.tools[0].name == "verdict");
+      const std::string review_text = allReviewText(review_req);
+      const size_t summary_pos = review_text.find("\"type\": \"user-instructions-summary\"");
+      const size_t checkpoint_pos = review_text.find("checkpoint summary A");
+      CHECK(summary_pos != std::string::npos);
+      CHECK(checkpoint_pos != std::string::npos);
+      CHECK(summary_pos < checkpoint_pos);
+      CHECK(review_text.find("Only deploy to staging; never production.") != std::string::npos);
+    }
+  }
+  // 链前缀匹配：已覆盖的 c1 复用记录；乱序/分支记录忽略；c2 区间无可信消息时沿用前摘要、attempts=0、不调模型。
+  // 主会话 compaction/summary 的 summary 数组按 text block 拼接为不可信 checkpoint。
+  {
+    int prompts_c2 = 0;
+    auto c2 = makeSeededLoop("sess-ar-c2",
+                             {userEv(0, "Use staging only."),
+                              assistantEv(1, "Checking", {{"bash", R"({"command":"git status"})"}}),
+                              compactionEv(2, "c1", {0, 1}, {"Old summary A", "Old summary B"}),
+                              checkpointEv(3, "c1", "checkpoint c1"),
+                              assistantEv(4, "Still working", {{"bash", R"({"command":"git status"})"}}),
+                              compactionEv(5, "c2", {3, 4}, {"Part A", "Part B"}),
+                              checkpointEv(6, "c2", "checkpoint c2"),
+                              recordEv(7, "c1", std::nullopt, "Keep staging only", 1),
+                              recordEv(8, "c2", std::string("wrong"), "Bad branch", 1)},
+                             prompts_c2);
+    runCaseOn(c2, "ct2", "Test compaction carry forward", {toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(prompts_c2 == 0);
+    CHECK(h.mock_llm->review_requests == 1);
+    CHECK(toolErrorOf(c2, "ct2").empty());
+    const auto record = pluginRecordOf(c2, "c2", "c1");
+    CHECK(record.has_value());
+    if (record.has_value()) {
+      CHECK(dsh::llm::jsonStrOr(*record, "summary") == "Keep staging only");
+      CHECK((*record)["attempts"].get<int>() == 0);
+    }
+    const auto bad_branch = pluginRecordOf(c2, "c2", "wrong");
+    CHECK(bad_branch.has_value());
+    if (h.mock_llm->review_requests_log.size() == 1) {
+      const std::string review_text = allReviewText(h.mock_llm->review_requests_log[0]);
+      CHECK(review_text.find("\"summary\": \"Keep staging only\"") != std::string::npos);
+      CHECK(review_text.find("Part A\\nPart B") != std::string::npos);
+    }
+  }
+  // 有可信消息但摘要非法：附纠错一次，成功记录 attempts=2。
+  {
+    int prompts_c3 = 0;
+    auto c3 = makeSeededLoop("sess-ar-c3",
+                             {userEv(0, "Only staging is approved."),
+                              assistantEv(1, "Noted.", {}),
+                              compactionEv(2, "c1", {0, 1}, {"Checkpoint C"}),
+                              checkpointEv(3, "c1", "checkpoint c1")},
+                             prompts_c3);
+    runCaseOn(c3, "ct3", "Test compaction summary correction",
+              {textReview("<user-instructions></user-instructions>"),
+               textReview("<user-instructions>Only staging is approved.</user-instructions>"),
+               toolReview({{"verdict", allowArgs(1)}})});
+    CHECK(prompts_c3 == 0);
+    CHECK(h.mock_llm->review_requests == 3);
+    CHECK(toolErrorOf(c3, "ct3").empty());
+    const auto record = pluginRecordOf(c3, "c1", "");
+    CHECK(record.has_value());
+    if (record.has_value()) {
+      CHECK(dsh::llm::jsonStrOr(*record, "summary") == "Only staging is approved.");
+      CHECK((*record)["attempts"].get<int>() == 2);
+    }
+    if (h.mock_llm->review_requests_log.size() == 3) {
+      const std::string corrected = allReviewText(h.mock_llm->review_requests_log[1]);
+      CHECK(corrected.find("Your previous compaction answer could not be used") != std::string::npos);
+      CHECK(corrected.find("Do not call any tool") != std::string::npos);
+    }
+  }
+  // 压缩请求窗口不足：不发送、不写记录、审查技术失败只询问一次。
+  {
+    int prompts_c4 = 0;
+    auto c4 = makeSeededLoop("sess-ar-c4",
+                             {userEv(0, "Only staging is approved."),
+                              assistantEv(1, "Noted.", {}),
+                              compactionEv(2, "c1", {0, 1}, {"Checkpoint C"}),
+                              checkpointEv(3, "c1", "checkpoint c1")},
+                             prompts_c4);
+    h.mock_llm->context_window = 1000;
+    runCaseOn(c4, "ct4", "Test compaction window failure",
+              {textReview("<user-instructions>Only staging is approved.</user-instructions>")});
+    h.mock_llm->context_window = 128000;
+    CHECK(prompts_c4 == 1);
+    CHECK(h.mock_llm->review_requests == 0);
+    CHECK(toolErrorOf(c4, "ct4") == "AUTO_REVIEW_USER_REJECTED");
+    CHECK(toolReasonOf(c4, "ct4").find("does not fit the context window") != std::string::npos);
+    CHECK(!pluginRecordOf(c4, "c1", "").has_value());
+  }
+  // 压缩请求中途取消：整批 Cancel、不询问、不写记录。
+  {
+    int prompts_c5 = 0;
+    auto c5 = makeSeededLoop("sess-ar-c5",
+                             {userEv(0, "Only staging is approved."),
+                              assistantEv(1, "Noted.", {}),
+                              compactionEv(2, "c1", {0, 1}, {"Checkpoint C"}),
+                              checkpointEv(3, "c1", "checkpoint c1")},
+                             prompts_c5);
+    resetReview();
+    h.mock_llm->review_actions = {[&](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback&,
+                                      std::stop_token) {
+      c5->cancel();
+      return dsh::Result<void>::success();
+    }};
+    pushBashStep("ct5");
+    c5->enqueueMessage("Test compaction cancel");
+    c5->wake();
+    (void)c5->runPendingTurns();
+    CHECK(prompts_c5 == 0);
+    CHECK(c5->wasLastTurnCancelled());
+    CHECK(toolOutputOf(c5, "ct5").find("cancelled") != std::string::npos);
+    CHECK(!pluginRecordOf(c5, "c1", "").has_value());
+  }
 }
 
 // 3) 测试真实 Git Worktree 创建/切换/退出与会话级 World 隔离
@@ -1539,7 +2358,7 @@ void testSessionSearchPersistenceAndLongPaths() {
 }
 
 // 设置导航宿主 API：按 section 转发到宿主设置入口，并沿设置入口的 host_ui 能力门鉴权。
-class StubHostSettingsActions final : public dsh::plugin::ExternalPluginHostActions {
+class StubHostSettingsActions : public dsh::plugin::ExternalPluginHostActions {
 public:
   std::string opened_section;
   int opened_count = 0;
@@ -1555,6 +2374,25 @@ public:
     opened_section = std::string(section);
     ++opened_count;
     return dsh::Result<void>::success();
+  }
+};
+
+// 工作区宿主方法：守卫错误带 details.path，资源检查返回 insideInstallationDirectory
+class StubHostWorkspaceActions final : public StubHostSettingsActions {
+public:
+  dsh::Result<nlohmann::json> updateWorkspaceEnvironment(const nlohmann::json&) override {
+    return dsh::Error::make(dsh::ErrorDomain::Format, "workspace/installation-directory",
+                             "inside installation directory", false, std::nullopt,
+                             std::string("C:/install/ws"));
+  }
+  dsh::Result<void> renameWorkspace(std::string_view, std::string_view) override {
+    return dsh::Error::make(dsh::ErrorDomain::Format, "workspace/not-found", "workspace not found");
+  }
+  dsh::Result<nlohmann::json> checkWorkspaceResources(const nlohmann::json&) override {
+    return nlohmann::json{{"ok", true},
+                          {"items", nlohmann::json::array()},
+                          {"unavailable", nlohmann::json::array()},
+                          {"insideInstallationDirectory", nlohmann::json::array({"C:/install/ws"})}};
   }
 };
 
@@ -1589,6 +2427,37 @@ void testHostSettingsOpenApiAndGate() {
                                                                       nlohmann::json::object(), {});
   CHECK(res_default.value("ok", false) == true);
   CHECK(stub->opened_count == 2 && stub->opened_section.empty());
+
+  // 工作区宿主方法：-32002 + data.code，守卫错误附带 details.path；无 path 的错误不含 details
+  auto ws_stub = std::make_shared<StubHostWorkspaceActions>();
+  services->put<dsh::plugin::ExternalPluginHostActions>(ws_stub);
+  ctx.capabilities = {"host_workspaces"};
+  bool ws_denied = false;
+  try {
+    (void)dsh::plugin::HostApiDispatcher::dispatchRequest(ctx, "dsh/host/update_workspace_environment",
+                                                           nlohmann::json::object(), {});
+  } catch (const dsh::proto::rpc::JsonRpcErrorException& ex) {
+    const auto& data = ex.data();
+    ws_denied = ex.code() == -32002 && data.value("code", std::string()) == "workspace/installation-directory" &&
+                data.contains("details") && data["details"].value("path", std::string()) == "C:/install/ws";
+  }
+  CHECK(ws_denied);
+  bool rename_denied = false;
+  try {
+    (void)dsh::plugin::HostApiDispatcher::dispatchRequest(ctx, "dsh/host/rename_workspace",
+                                                           nlohmann::json{{"workspaceKey", "ws-1"}, {"name", "n"}}, {});
+  } catch (const dsh::proto::rpc::JsonRpcErrorException& ex) {
+    const auto& data = ex.data();
+    rename_denied = ex.code() == -32002 && data.value("code", std::string()) == "workspace/not-found" &&
+                    !data.contains("details");
+  }
+  CHECK(rename_denied);
+  auto ws_check = dsh::plugin::HostApiDispatcher::dispatchRequest(ctx, "dsh/host/check_workspace_resources",
+                                                                   nlohmann::json::object(), {});
+  CHECK(ws_check.value("ok", false) == true);
+  CHECK(ws_check.contains("insideInstallationDirectory") &&
+        ws_check["insideInstallationDirectory"].size() == 1 &&
+        ws_check["insideInstallationDirectory"][0].get<std::string>() == "C:/install/ws");
 }
 
 

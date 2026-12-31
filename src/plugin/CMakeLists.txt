@@ -64,6 +64,9 @@ add_library(dsh_plugin STATIC
   builtins/agent_team_messaging_tools.cpp
   builtins/agent_team_task_tools.cpp
   builtins/auto_review_plugin.cpp
+  builtins/auto_review_protocol.cpp
+  builtins/auto_review_exchange.cpp
+  builtins/auto_review_compaction.cpp
   builtins/worktree_plugin.cpp
   builtins/worktree_plugin_git.cpp
   builtins/session_search_plugin.cpp
